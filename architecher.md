@@ -1,22 +1,22 @@
-<!-- CORS_ORIGIN=https://rarewolf.online
-PORT=8000
-MONGO_URL=mongodb+srv://chandramanish271_db_user:zjVjgBuIbXKrSbYx@cluster0.5je0uot.mongodb.net/rarewolfDB?retryWrites=true&w=majority
-ACCESS_TOKEN_SECRET=cdc91d3e4ea30f925d7efeb4298ed52ccb9800a5c9c872060f8983397cad682c
-ACCESS_TOKEN_EXPIRES_IN=15m
-REFRESH_TOKEN_SECRET=d4cd5b2ae37e82abb6b3592c264e01e78e19b84678cb2e27bd58d13062e8e1fa
-REFRESH_TOKEN_EXPIRES_IN=7d
-NODE_ENV=production
-CLOUDINARY_CLOUD_NAME=heisanberg
-CLOUDINARY_API_KEY=338725514832699
-CLOUDINARY_API_SECRET=wowwbiOJyzHPj2HDSWVvSH__8k8
-SMTP_HOST=smtp-relay.brevo.com
-SMTP_PORT=587
-SMTP_SECURE=false
-SMTP_USER=bc3b4d001@smtp-brevo.com
-Set SMTP_PASS in the local server environment using your mail provider credentials.
-SMTP_FROM=chandramanish271@gmail.com
-CLIENT_URL=https://rarewolf.online
-TRUST_PROXY_HOPS=1
+# RareWolf architecture
 
+RareWolf is an e-commerce application with a React storefront and admin dashboard, an Express API, and MongoDB persistence.
 
-VITE_API_BASE_URL=/api/v1 -->
+| Layer | Responsibility |
+| --- | --- |
+| `client/` | React Router handles storefront, account, and admin navigation. Redux tracks account and cart state. Tailwind CSS styles the UI. |
+| `server/src/routes/` | Express routes apply authentication, authorization, and request validation before invoking controllers. |
+| `server/src/controllers/` and `server/src/services/` | Controllers return HTTP responses. Services implement catalogue, cart, order, inventory, and payment operations. |
+| `server/src/models/` | Mongoose models persist users, catalogue data, addresses, carts, wishlists, and orders in MongoDB. |
+
+## Request flow
+
+In development, Vite forwards `/api` to Express. In production, a reverse proxy can serve the built frontend and forward `/api` on the same origin. The API exposes `/api/v1/health` to report whether MongoDB is connected. Protected routes use JWT authentication, and admin routes check the account role on the server.
+
+## Checkout and integrations
+
+- Cash on Delivery places an order from the customer’s cart. Razorpay checkout uses a server-created gateway order and server-side payment verification.
+- The API checks pending online orders for expiry. Signed Razorpay webhooks reconcile captures and refund events.
+- Cloudinary stores catalogue images. SMTP delivers account verification and password reset messages.
+
+Use the [root README](README.md) for setup and the [API reference](API.md) for endpoints. Keep credentials in local environment files or deployment secrets. Use [the server environment template](server/.env.example) for variable names.
