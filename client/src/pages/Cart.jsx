@@ -186,7 +186,7 @@ const Cart = () => {
             return (
               <article
                 key={product._id}
-                className="flex gap-3 p-4 sm:gap-5 sm:p-5"
+                className="grid grid-cols-[auto_minmax(0,1fr)] gap-3 p-4 sm:flex sm:gap-5 sm:p-5"
               >
                 <Link
                   to={`/products/${product.slug}`}
@@ -202,7 +202,7 @@ const Cart = () => {
                     className="h-full w-full object-contain"
                   />
                 </Link>
-                <div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:justify-between sm:gap-4">
+                <div className="contents sm:flex sm:min-w-0 sm:flex-1 sm:justify-between sm:gap-4">
                   <div className="min-w-0">
                     <Link
                       to={`/products/${product.slug}`}
@@ -221,7 +221,7 @@ const Cart = () => {
                         : "Out of stock"}
                     </p>
                   </div>
-                  <div className="mt-3 flex items-center justify-between gap-3 sm:mt-0 sm:flex-col sm:items-end sm:justify-between">
+                  <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 sm:flex-col sm:flex-nowrap sm:items-end sm:gap-3">
                     <div className="flex items-center rounded-lg border border-line">
                       <Button
                         type="button"
@@ -258,11 +258,11 @@ const Cart = () => {
                       size="sm"
                       disabled={busy}
                       onClick={() => handleRemove(product)}
-                      className="text-danger hover:bg-red-50"
+                      className="text-danger hover:bg-red-50 max-sm:px-1"
                     >
                       <Trash2 size={15} /> Remove
                     </Button>
-                    <p className="hidden font-semibold text-ink sm:block">
+                    <p className="whitespace-nowrap font-semibold text-ink max-sm:ml-auto max-sm:text-sm">
                       ₹
                       {(Number(product.price) * quantity).toLocaleString(
                         "en-IN",
@@ -270,9 +270,6 @@ const Cart = () => {
                     </p>
                   </div>
                 </div>
-                <p className="self-end whitespace-nowrap text-sm font-semibold text-ink sm:hidden">
-                  ₹{(Number(product.price) * quantity).toLocaleString("en-IN")}
-                </p>
               </article>
             );
           })}

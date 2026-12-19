@@ -131,11 +131,14 @@ const Home = () => {
         aria-label="Featured"
         className="relative max-h-80 min-h-56 overflow-hidden rounded-2xl bg-footer text-white"
       >
-        <img
-          src="/images/hero/hero-bg.png"
-          alt=""
-          className="absolute inset-0 h-full w-full object-cover"
-        />
+        <picture>
+          <source media="(width < 640px)" srcSet="/images/hero/hero-sm-bg.png" />
+          <img
+            src="/images/hero/hero-bg.png"
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        </picture>
         <div className="absolute inset-0 bg-linear-to-r from-footer via-footer/70 to-transparent" />
         <div className="relative px-6 py-12 sm:px-12 sm:py-20 lg:py-24">
           <p className="text-[11px] font-semibold uppercase tracking-[0.25em] text-orange-200">

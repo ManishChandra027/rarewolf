@@ -153,7 +153,7 @@ const Checkout = () => {
       } else {
         navigate(`/orders/${order._id}`, { state: { order }, replace: true });
         toast.info(
-          "Payment was not completed. You can retry it from your order.",
+          "Checkout closed. Check your order before retrying or cancelling.",
         );
       }
     } catch (error) {

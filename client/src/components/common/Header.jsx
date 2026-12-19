@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import {
@@ -9,6 +9,7 @@ import {
   Heart,
   ShoppingCart,
   Menu,
+  X,
   LogOut,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -44,6 +45,35 @@ const Header = ({
   const storedWishlistCount = useSelector(selectWishlistCount);
   const visibleCartCount = cartCount ?? storedCartCount;
   const visibleWishlistCount = wishlistCount ?? storedWishlistCount;
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const toggleRef = useRef(null);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    const close = () => setMenuOpen(false);
+    const handleOutside = ({ target }) => {
+      if (!toggleRef.current?.contains(target) && !menuRef.current?.contains(target)) close();
+    };
+    const handleKey = (event) => {
+      if (event.key === "Escape") {
+        close();
+        toggleRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", handleOutside);
+    document.addEventListener("focusin", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    desktop.addEventListener("change", close);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutside);
+      document.removeEventListener("focusin", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+      desktop.removeEventListener("change", close);
+    };
+  }, [menuOpen]);
 
   const [loggingOut, setLoggingOut] = useState(false);
   const [localSearch, setLocalSearch] = useState(searchValue);
@@ -158,7 +188,7 @@ const Header = ({
   return (
     <header className="sticky top-0 z-50 border-b border-line bg-white">
       {/* Main header */}
-      <div className="mx-auto flex min-h-16 max-w-350 items-center gap-3 px-4 py-2 sm:px-6 lg:gap-6">
+      <div className="mx-auto flex min-h-16 max-w-350 items-center gap-1 px-2 py-2 min-[400px]:gap-3 min-[400px]:px-4 sm:px-6 lg:gap-6">
         <Logo />
 
         {/* Desktop search */}
@@ -258,11 +288,11 @@ const Header = ({
         </div>
 
         {/* Mobile actions */}
-        <div className="ml-auto flex items-center gap-1 lg:hidden">
+        <div className="ml-auto flex items-center gap-1 max-[399px]:[&>a]:w-8 lg:hidden">
           <Link
             to="/products"
             aria-label="Search products"
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-ink hover:bg-soft md:hidden"
+            className="flex h-10 w-10 items-center justify-center rounded-lg text-ink hover:bg-soft max-[399px]:hidden md:hidden"
           >
             <Search size={20} />
           </Link>
@@ -281,20 +311,6 @@ const Header = ({
           </Link>
 
           <Link
-            to={isAuthenticated ? "/account/wishlist" : "/login"}
-            state={!isAuthenticated ? { from: "/account/wishlist" } : undefined}
-            aria-label={`Saved products, ${visibleWishlistCount} items`}
-            className="relative flex h-10 w-10 items-center justify-center rounded-lg hover:bg-soft"
-          >
-            <Heart size={20} />
-            {visibleWishlistCount > 0 && (
-              <span className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rarewolf-primary px-1 text-[10px] font-bold text-white">
-                {visibleWishlistCount}
-              </span>
-            )}
-          </Link>
-
-          <Link
             to={isAuthenticated ? "/account" : "/login"}
             aria-label={isAuthenticated ? "My account" : "Log in"}
             className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-soft"
@@ -304,50 +320,57 @@ const Header = ({
 
           <button
             type="button"
-            onClick={onMobileMenuClick}
-            aria-label="Open categories menu"
+            ref={toggleRef}
+            onClick={(event) => {
+              setMenuOpen(!menuOpen);
+              onMobileMenuClick?.(event);
+            }}
+            aria-expanded={menuOpen}
+            aria-controls={menuOpen ? "mobile-navigation" : undefined}
+            aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"}
             className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rarewolf-primary"
           >
-            <Menu size={20} />
+            {menuOpen ? <X size={20} /> : <Menu size={20} />}
           </button>
         </div>
       </div>
 
-      {/* Category navigation */}
-      {/* <nav
-        aria-label="Product categories"
-        className="border-t border-line bg-white"
-      >
-        <ul className="mx-auto flex h-10 max-w-[1400px] items-center gap-5 overflow-x-auto px-4 text-xs sm:px-6 sm:text-sm [&::-webkit-scrollbar]:hidden">
-          <li className="shrink-0">
-            <button
-              type="button"
-              onClick={onMobileMenuClick}
-              className="flex items-center gap-1.5 whitespace-nowrap font-semibold text-rarewolf-primary"
+      {menuOpen && (
+        <div className="absolute inset-x-0 top-full h-dvh bg-black/50 lg:hidden">
+          <nav
+            ref={menuRef}
+            id="mobile-navigation"
+            aria-label="Mobile navigation"
+            onClick={(event) => {
+              if (event.target.closest("a")) setMenuOpen(false);
+            }}
+            className="max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain rounded-b-2xl border-t border-line bg-white py-2 text-sm text-ink shadow-lg sm:ml-auto sm:max-w-sm [&_a]:block [&_a]:px-4 [&_a]:py-3 [&_a:hover]:bg-soft [&_a:hover]:text-rarewolf-primary"
+          >
+            <Link
+              to={isAuthenticated ? "/account/wishlist" : "/login"}
+              state={!isAuthenticated ? { from: "/account/wishlist" } : undefined}
             >
-              <Menu size={15} />
-              All Categories
-            </button>
-          </li>
-
-          {categories.map((category) => (
-            <li key={category.name} className="shrink-0">
-              <NavLink
-                to={category.to}
-                className={({ isActive }) =>
-                  `whitespace-nowrap transition-colors hover:text-rarewolf-primary ${
-                    isActive
-                      ? "font-semibold text-rarewolf-primary"
-                      : "text-ink-secondary"
-                  }`
-                }
-              >
-                {category.name}
-              </NavLink>
-            </li>
-          ))}
-        </ul>
-      </nav> */}
+              <span className="flex items-center gap-2 font-semibold">
+                <Heart size={18} />
+                Wishlist
+                {visibleWishlistCount > 0 && (
+                  <span className="ml-auto rounded-full bg-rarewolf-primary px-2 py-0.5 text-xs text-white">
+                    {visibleWishlistCount}
+                  </span>
+                )}
+              </span>
+            </Link>
+            <Link className="border-t border-line" to={isAuthenticated ? "/account/addresses" : "/login"}>
+              Deliver to · {deliveryLocation}
+            </Link>
+            {isAuthenticated && (
+              <Button variant="ghost" onClick={handleLogout} loading={loggingOut} disabled={loggingOut}>
+                <LogOut size={16} /> Logout
+              </Button>
+            )}
+          </nav>
+        </div>
+      )}
 
       {/* Mobile search */}
       <form

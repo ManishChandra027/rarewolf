@@ -59,6 +59,10 @@ All routes in this section require a signed-in customer.
 
 ## Razorpay integration
 
+Online checkout detects the MongoDB deployment at startup. Replica sets and sharded clusters use transactions. Standalone MongoDB uses per-product stock holds and the maintenance job resumes interrupted releases. Use a replica set in production for atomic multi-document updates.
+
+Closing Checkout leaves the order in `payment_pending`. Retry and cancellation check the original gateway order first. Unresolved attempts return 409 and gateway errors return 502 without releasing stock. A verified capture places the order and requires the existing paid-order refund process. After 30 minutes unpaid orders close as `cancelled` / `unpaid` following reconciliation. Cancellation and expiry both restore reserved stock. Configure all three webhook events below for late captures and refund updates. Investigate `refund_failed` orders in the Razorpay dashboard.
+
 For online checkout, pass the server-returned `data.keyId` and gateway order details in `data.payment` to Razorpay Checkout. The server supplies the amount in paise. After Checkout returns a successful callback, submit the three Razorpay fields to the verification endpoint. Use the server’s order status for confirmation.
 
 | Method | Path | Input or result |

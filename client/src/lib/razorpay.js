@@ -91,7 +91,8 @@ export const openRazorpayCheckout = async ({
           preferences: { show_default_blocks: true },
         },
       },
-      retry: { enabled: true },
+      // Route retries through the server's payment and deadline checks.
+      retry: { enabled: false },
       timeout: 600,
       handler: async (response) => {
         if (settled || verifying) return;

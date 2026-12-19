@@ -35,9 +35,12 @@ const orderSchema = new Schema(
         shippingAmount: { type: Number, required: true, min: 0, default: 0 },
         totalAmount: { type: Number, required: true, min: 0 },
         paymentMethod: { type: String, enum: ["cod", "razorpay"], required: true, default: "cod" },
-        paymentStatus: { type: String, enum: ["pending", "paid", "refund_pending", "refund_failed", "refunded"], default: "pending" },
+        paymentStatus: { type: String, enum: ["pending", "unpaid", "paid", "refund_pending", "refund_failed", "refunded"], default: "pending" },
+        nextPaymentCheck: { type: Date, default: null },
+        stockState: { type: String, enum: ["building", "discarding", "held", "releasing", "legacy_release"] },
         razorpayOrderId: { type: String, default: null },
         razorpayPaymentId: { type: String, default: null },
+        razorpayRefundId: { type: String, default: null },
         status: {
             type: String,
             enum: ["payment_pending", "placed", "processing", "shipped", "delivered", "cancelled"],
@@ -50,6 +53,8 @@ const orderSchema = new Schema(
 );
 
 orderSchema.index({ user: 1, createdAt: -1 });
+orderSchema.index({ stockState: 1, createdAt: 1 }, { partialFilterExpression: { stockState: { $exists: true } } });
+orderSchema.index({ paymentMethod: 1, status: 1, nextPaymentCheck: 1, createdAt: 1 });
 
 const Order = model("Order", orderSchema);
 

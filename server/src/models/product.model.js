@@ -50,6 +50,8 @@ const productSchema = new Schema(
             index: true,
         },
         stock: { type: Number, required: true, min: 0, default: 0 },
+        stockHolds: { type: [Schema.Types.ObjectId], select: false, default: undefined },
+        legacyReleases: { type: [Schema.Types.ObjectId], select: false, default: undefined },
         isActive: { type: Boolean, default: true, index: true },
     },
     { timestamps: true }

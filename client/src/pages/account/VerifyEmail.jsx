@@ -15,9 +15,13 @@ import {
 
 export default function VerifyEmail() {
   const user = useSelector(selectUser);
+  return <VerificationForm key={user?.email} user={user} />;
+}
+
+function VerificationForm({ user }) {
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const [sending, setSending] = useState(false);
+  const [sending, setSending] = useState(Boolean(user?.email && !user.isVerified));
   const [checking, setChecking] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
   const {
@@ -26,18 +30,16 @@ export default function VerifyEmail() {
     formState: { errors },
   } = useForm({ mode: "onBlur", defaultValues: { otp: "" } });
 
-  const sendCode = async () => {
-    setSending(true);
-    try {
-      await requestEmailVerification();
-      setCodeSent(true);
-      toast.success("Verification code sent to your email.");
-    } catch (error) {
-      toast.error(error.message || "Unable to send verification code.");
-    } finally {
-      setSending(false);
-    }
-  };
+  const sendCode = () =>
+    requestEmailVerification()
+      .then(() => {
+        setCodeSent(true);
+        toast.success("Verification code sent to your email.");
+      })
+      .catch((error) => {
+        toast.error(error.message || "Unable to send verification code.");
+      })
+      .finally(() => setSending(false));
   useEffect(() => {
     if (user?.email && !user?.isVerified) {
       sendCode();
@@ -88,7 +90,10 @@ export default function VerifyEmail() {
         size="sm"
         loading={sending}
         disabled={checking}
-        onClick={sendCode}
+        onClick={() => {
+          setSending(true);
+          sendCode();
+        }}
         className="mt-5"
       >
         Send verification code

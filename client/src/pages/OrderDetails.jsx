@@ -31,9 +31,10 @@ const OrderDetails = ({ confirmation = false }) => {
   const [cancelling, setCancelling] = useState(false);
   const [retryingPayment, setRetryingPayment] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
+  const busy = cancelling || retryingPayment;
 
   useEffect(() => {
-    if (!isAuthenticated) return undefined;
+    if (!isAuthenticated || busy) return undefined;
     let isMounted = true;
     getOrder(orderId)
       .then((response) => {
@@ -57,17 +58,36 @@ const OrderDetails = ({ confirmation = false }) => {
     return () => {
       isMounted = false;
     };
-  }, [isAuthenticated, orderId, retryKey]);
+  }, [isAuthenticated, orderId, retryKey, busy]);
 
   const currentResult = orderResult.orderId === orderId ? orderResult : null;
   const order = currentResult?.order || null;
   const error = currentResult?.error || "";
   const loading = !currentResult;
+  const awaitingPayment =
+    order?.paymentMethod === "razorpay" &&
+    order.status === "payment_pending" &&
+    order.paymentStatus === "pending";
+  const canCancel =
+    awaitingPayment ||
+    (order?.status === "placed" && order.paymentMethod === "cod");
+
+  useEffect(() => {
+    if (busy || (!awaitingPayment && order?.paymentStatus !== "refund_pending"))
+      return;
+    const timer = setInterval(() => {
+      if (!document.hidden) setRetryKey((key) => key + 1);
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [awaitingPayment, busy, order?.paymentStatus]);
 
   const handleCancel = async () => {
+    if (busy || !canCancel) return;
     if (
       !window.confirm(
-        "Cancel this order? Reserved stock will be returned to the catalogue.",
+        awaitingPayment
+          ? "Cancel this order? We’ll check Razorpay first. Once cancelled, this order cannot be paid."
+          : "Cancel this order? Reserved stock will be returned to the catalogue.",
       )
     )
       return;
@@ -88,7 +108,7 @@ const OrderDetails = ({ confirmation = false }) => {
   };
 
   const handleRetryPayment = async () => {
-    if (retryingPayment) return;
+    if (busy || !awaitingPayment) return;
     setRetryingPayment(true);
     try {
       const response = await createRazorpayPayment(orderId);
@@ -114,10 +134,9 @@ const OrderDetails = ({ confirmation = false }) => {
         },
       });
       if (completed) {
-        setRetryKey((current) => current + 1);
         toast.success("Payment verified successfully.");
       } else {
-        toast.info("Payment was not completed. You can try again.");
+        toast.info("Checkout closed. Check your order before trying again.");
       }
     } catch (requestError) {
       toast.error(requestError.message || "Unable to complete online payment.");
@@ -187,8 +206,8 @@ const OrderDetails = ({ confirmation = false }) => {
             Complete payment to confirm your order
           </h1>
           <p className="mt-2 text-sm text-ink-secondary">
-            Your items stay reserved while Razorpay payment is active. Retry
-            payment here to complete your order.
+            Your items are reserved. You can retry payment or cancel after we
+            check the payment status with Razorpay.
           </p>
         </section>
       )}
@@ -293,32 +312,35 @@ const OrderDetails = ({ confirmation = false }) => {
           >
             All orders
           </Link>
-          {order.status === "payment_pending" &&
-            order.paymentMethod === "razorpay" && (
-              <Button
-                type="button"
-                size="sm"
-                loading={retryingPayment}
-                disabled={retryingPayment}
-                onClick={handleRetryPayment}
-              >
-                Retry Razorpay payment
-              </Button>
-            )}
-          {order.status === "placed" &&
-            (order.paymentMethod !== "razorpay" ||
-              order.paymentStatus !== "paid") && (
-              <Button
-                type="button"
-                variant="danger"
-                size="sm"
-                loading={cancelling}
-                disabled={cancelling}
-                onClick={handleCancel}
-              >
-                Cancel order
-              </Button>
-            )}
+          {awaitingPayment && order.paymentDeadlinePassed && (
+            <p role="status" className="w-full text-sm text-ink-secondary">
+              The payment window has closed. We’re checking the final status
+              with Razorpay.
+            </p>
+          )}
+          {awaitingPayment && !order.paymentDeadlinePassed && (
+            <Button
+              type="button"
+              size="sm"
+              loading={retryingPayment}
+              disabled={busy}
+              onClick={handleRetryPayment}
+            >
+              Retry Payment
+            </Button>
+          )}
+          {canCancel && (
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={cancelling}
+              disabled={busy}
+              onClick={handleCancel}
+            >
+              Cancel Order
+            </Button>
+          )}
           <Link
             to="/products"
             className="inline-flex h-10 items-center rounded-lg px-3 text-sm font-semibold text-rarewolf-primary hover:underline"

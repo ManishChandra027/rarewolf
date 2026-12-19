@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+@media (width < 48rem) {
+  /* Clear the storefront's 4rem navbar and 3.5rem search row. */
+  #root:has(header input[name="mobileSearch"]) [data-sonner-toaster][data-y-position="top"] {
+    top: calc(8rem + 2px);
+  }
+}
+
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
 

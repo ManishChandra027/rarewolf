@@ -72,6 +72,9 @@ const getRazorpayPayment = (paymentId) =>
 const getRazorpayOrderPayments = (orderId) =>
     razorpayRequest(`/orders/${encodeURIComponent(orderId)}/payments`);
 
+const getRazorpayRefund = (refundId) =>
+    razorpayRequest(`/refunds/${encodeURIComponent(refundId)}`);
+
 const refundRazorpayPayment = (paymentId, amount, idempotencyKey) =>
     razorpayRequest(`/payments/${encodeURIComponent(paymentId)}/refund`, {
         method: "POST",
@@ -112,6 +115,7 @@ export {
     getRazorpayKeyId,
     getRazorpayOrderPayments,
     getRazorpayPayment,
+    getRazorpayRefund,
     refundRazorpayPayment,
     verifyRazorpaySignature,
     verifyRazorpayWebhookSignature,

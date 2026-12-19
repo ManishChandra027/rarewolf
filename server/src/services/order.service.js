@@ -1,8 +1,10 @@
 import { Address } from "../models/address.model.js";
+import { standalone } from "../db/index.js";
 import Cart from "../models/cart.model.js";
 import Category from "../models/category.model.js";
 import Order from "../models/order.model.js";
 import Product from "../models/product.model.js";
+import { logServiceError } from "../utils/logger.js";
 import ApiError from "../utils/ApiError.js";
 import {
     captureRazorpayPayment,
@@ -10,24 +12,27 @@ import {
     getRazorpayKeyId,
     getRazorpayOrderPayments,
     getRazorpayPayment,
+    getRazorpayRefund,
     refundRazorpayPayment,
     verifyRazorpaySignature,
 } from "./razorpay.service.js";
 
 const PAYMENT_PENDING_TTL_MS = 30 * 60 * 1000;
+const publishedOrder = { stockState: { $nin: ["building", "discarding"] } };
 
 const toMoney = (amount) => Math.round((amount + Number.EPSILON) * 100) / 100;
 
-const reserveStock = async (product, quantity) => {
+const reserveStock = async (product, quantity, session, holdId) => {
     const updated = await Product.findOneAndUpdate(
         {
             _id: product._id,
             isActive: true,
             price: product.price,
             stock: { $gte: quantity },
+            ...(holdId && { stockHolds: { $ne: holdId } }),
         },
-        { $inc: { stock: -quantity } },
-        { new: true }
+        { $inc: { stock: -quantity }, ...(holdId && { $addToSet: { stockHolds: holdId } }) },
+        { returnDocument: "after", session }
     );
     if (!updated) {
         throw new ApiError(
@@ -35,6 +40,65 @@ const reserveStock = async (product, quantity) => {
             `${product.name} is no longer available in the requested quantity or price.`
         );
     }
+};
+
+// Standalone MongoDB cannot commit several documents together. Each product
+// records its hold in the same atomic write that changes the available stock.
+const finishStock = async (order) => {
+    const id = order._id;
+    if (order.stockState === "building") {
+        // Claim the draft before releasing anything, so a slow checkout
+        // cannot publish it while maintenance is restoring its stock.
+        const draft = await Order.findOneAndUpdate(
+            { _id: id, stockState: "building" },
+            { $set: { stockState: "discarding" } },
+            { returnDocument: "after" },
+        );
+        if (!draft) return;
+        order = draft;
+    }
+    const legacy = order.stockState === "legacy_release";
+    const paid = order.paymentStatus === "paid";
+    for (const item of order.items) {
+        const result = await Product.updateOne(
+            { _id: item.product, ...(legacy ? { legacyReleases: { $ne: id } } : { stockHolds: id }) },
+            {
+                ...(legacy ? { $addToSet: { legacyReleases: id } } : { $pull: { stockHolds: id } }),
+                ...(!paid && { $inc: { stock: item.quantity } }),
+            },
+        );
+        if (!result.matchedCount && !await Product.exists({ _id: item.product })) {
+            throw new ApiError(409, "Reserved product could not be found.");
+        }
+    }
+    const filter = { _id: id, stockState: order.stockState };
+    if (order.stockState === "discarding") await Order.deleteOne(filter);
+    else await Order.updateOne(filter, { $unset: { stockState: 1 } });
+};
+
+const saveStandaloneCheckout = async (draft, payment, cart, cartFilter) => {
+    draft.stockState = "building";
+    await draft.save();
+    try {
+        for (const item of cart.items) {
+            await reserveStock(item.product, item.quantity, undefined, draft._id);
+        }
+        if (!await Cart.findOneAndDelete(cartFilter)) {
+            throw new ApiError(409, "Your cart changed during checkout. Review it and try again.");
+        }
+    } catch (error) {
+        await finishStock(draft);
+        throw error;
+    }
+    // Never undo inventory on an ambiguous final write. Maintenance recovers
+    // abandoned drafts, while a successfully published order keeps its holds.
+    const saved = await Order.findOneAndUpdate(
+        { _id: draft._id, stockState: "building" },
+        { $set: { stockState: "held", razorpayOrderId: payment.id } },
+        { returnDocument: "after" },
+    );
+    if (!saved) throw new ApiError(409, "Checkout expired. Please check your orders.");
+    return { order: saved, payment };
 };
 
 const restoreReservations = async (reservations) => {
@@ -74,7 +138,6 @@ const createOrderFromCartWithPayment = async (userId, addressId, paymentMethod) 
     const orderItems = [];
     const reservations = [];
     let order;
-    let payment = null;
     let subtotal = 0;
 
     try {
@@ -99,11 +162,10 @@ const createOrderFromCartWithPayment = async (userId, addressId, paymentMethod) 
                 );
             }
 
-            await reserveStock(product, cartItem.quantity);
-            reservations.push({
-                productId: product._id,
-                quantity: cartItem.quantity,
-            });
+            if (paymentMethod === "cod") {
+                await reserveStock(product, cartItem.quantity);
+                reservations.push({ productId: product._id, quantity: cartItem.quantity });
+            }
 
             const unitPrice = toMoney(product.price);
             const lineTotal = toMoney(unitPrice * cartItem.quantity);
@@ -129,7 +191,7 @@ const createOrderFromCartWithPayment = async (userId, addressId, paymentMethod) 
             country: address.country,
         };
 
-        order = await Order.create({
+        const data = {
             user: userId,
             items: orderItems,
             deliveryAddress,
@@ -139,15 +201,9 @@ const createOrderFromCartWithPayment = async (userId, addressId, paymentMethod) 
             paymentMethod,
             paymentStatus: "pending",
             status: paymentMethod === "razorpay" ? "payment_pending" : "placed",
-        });
+        };
 
-        if (paymentMethod === "razorpay") {
-            payment = await createRazorpayOrder(order);
-            order.razorpayOrderId = payment.id;
-            await order.save();
-        }
-
-        const deletedCart = await Cart.findOneAndDelete({
+        const cartFilter = {
             _id: cart._id,
             user: userId,
             updatedAt: cart.updatedAt,
@@ -155,7 +211,26 @@ const createOrderFromCartWithPayment = async (userId, addressId, paymentMethod) 
                 product: item.product._id,
                 quantity: item.quantity,
             })),
-        });
+        };
+        if (paymentMethod === "razorpay") {
+            // Never call the gateway inside a transaction that MongoDB may retry.
+            const draft = new Order(data);
+            const payment = await createRazorpayOrder(draft);
+            if (standalone) return await saveStandaloneCheckout(draft, payment, cart, cartFilter);
+            const saved = await Order.db.transaction(async (session) => {
+                if (!await Cart.findOneAndDelete(cartFilter, { session })) {
+                    throw new ApiError(409, "Your cart changed during checkout. Review it and try again.");
+                }
+                for (const item of cart.items) {
+                    await reserveStock(item.product, item.quantity, session);
+                }
+                return new Order({ ...data, _id: draft._id, razorpayOrderId: payment.id }).save({ session });
+            });
+            return { order: saved, payment };
+        }
+
+        order = await Order.create(data);
+        const deletedCart = await Cart.findOneAndDelete(cartFilter);
         if (!deletedCart) {
             await Order.deleteOne({ _id: order._id, user: userId });
             order = null;
@@ -165,7 +240,7 @@ const createOrderFromCartWithPayment = async (userId, addressId, paymentMethod) 
             );
         }
 
-        return { order, payment };
+        return { order, payment: null };
     } catch (error) {
         if (order) await Order.deleteOne({ _id: order._id, user: userId });
         if (reservations.length) await restoreReservations(reservations);
@@ -183,62 +258,110 @@ const createRazorpayOrderFromCart = async (userId, addressId) => {
     return { ...result, keyId: getRazorpayKeyId() };
 };
 
+const pendingFilter = (order) => ({
+    _id: order._id,
+    user: order.user,
+    paymentMethod: "razorpay",
+    razorpayOrderId: order.razorpayOrderId,
+    paymentStatus: "pending",
+    status: "payment_pending",
+});
+
+const closeUnpaidOrder = async (order, now, refunded) => {
+    const useHolds = standalone || order.stockState === "held";
+    const close = async (session) => {
+        const closed = await Order.findOneAndUpdate(
+            pendingFilter(order),
+            { $set: {
+                status: "cancelled",
+                cancelledAt: new Date(now),
+                ...(useHolds && { stockState: order.stockState === "held" ? "releasing" : "legacy_release" }),
+                paymentStatus: refunded ? "refunded" : "unpaid",
+                razorpayPaymentId: refunded?.id ?? null,
+                nextPaymentCheck: refunded ? null : new Date(now + PAYMENT_PENDING_TTL_MS),
+            } },
+            { returnDocument: "after", session, runValidators: true },
+        );
+        if (!closed) throw new ApiError(409, "Order changed while payment was being checked.");
+        if (useHolds) {
+            await finishStock(closed);
+            return closed;
+        }
+        for (const item of closed.items) {
+            const result = await Product.updateOne(
+                { _id: item.product }, { $inc: { stock: item.quantity } }, { session },
+            );
+            if (!result.matchedCount) throw new ApiError(409, "Could not restore reserved inventory.");
+        }
+        return closed;
+    };
+    return useHolds ? close() : Order.db.transaction(close);
+};
+
+const matchesPayment = (order, payment) =>
+    payment?.id && payment.order_id === order.razorpayOrderId &&
+    payment.amount === Math.round(order.totalAmount * 100) && payment.currency === "INR";
+
+const fetchAttempts = async (order) => {
+    if (!order.razorpayOrderId) throw new ApiError(409, "Payment setup is incomplete. Contact support.");
+    const result = await getRazorpayOrderPayments(order.razorpayOrderId);
+    if (!Array.isArray(result?.items) ||
+        (result.count != null && result.count !== result.items.length) ||
+        result.items.some((item) => !matchesPayment(order, item))) {
+        throw new ApiError(502, "Could not confirm the payment status. Please try again later.");
+    }
+    return result.items;
+};
+
+// A dismissal is not a payment outcome. Only a complete gateway response can
+// authorize opening checkout again or returning the reservation.
+const reconcilePending = async (order, action, now) => {
+    const attempts = await fetchAttempts(order);
+    const captured = attempts.filter((item) => item.status === "captured");
+    if (captured.length) {
+        for (const payment of captured) await handleCapturedRazorpayPayment(payment, order);
+        const latest = await Order.findById(order._id);
+        if (latest?.paymentStatus === "paid" && action !== "cancel") return latest;
+        throw new ApiError(409, "Order changed or payment was received. Paid orders require a refund.");
+    }
+    if (attempts.some((item) => !["failed", "refunded"].includes(item.status))) {
+        if (action === "expire") return;
+        throw new ApiError(409, "Payment is still being processed. Please check again shortly.");
+    }
+
+    const refunded = attempts.find((item) => item.status === "refunded");
+    const checkedAt = now ?? Date.now();
+    const expired = new Date(order.createdAt).getTime() + PAYMENT_PENDING_TTL_MS <= checkedAt;
+    if (action !== "retry" || expired || refunded) {
+        const closed = await closeUnpaidOrder(order, checkedAt, refunded);
+        if (action === "retry") throw new ApiError(409, "Payment has closed. Please place a new order.");
+        return closed;
+    }
+
+    // Recheck after the network call in case cancellation or a webhook won.
+    const current = await Order.findOne(pendingFilter(order));
+    if (!current) throw new ApiError(409, "Order changed while payment was being checked.");
+    return current;
+};
+
 const createRazorpayPaymentForOrder = async (userId, orderId) => {
     const order = await Order.findOne({
-        _id: orderId,
-        user: userId,
-        paymentMethod: "razorpay",
-        paymentStatus: "pending",
-        status: "payment_pending",
+        _id: orderId, user: userId, paymentMethod: "razorpay",
+        paymentStatus: "pending", status: "payment_pending",
     });
     if (!order) throw new ApiError(409, "This order is not awaiting an online payment.");
-
-    if (order.razorpayOrderId) {
-        const gatewayPayments = await getRazorpayOrderPayments(order.razorpayOrderId);
-        const capturedPayment = gatewayPayments.items?.find((payment) =>
-            payment.status === "captured" &&
-            payment.amount === Math.round(order.totalAmount * 100) &&
-            payment.currency === "INR"
-        );
-        if (capturedPayment) {
-            const paidOrder = await Order.findOneAndUpdate(
-                {
-                    _id: order._id,
-                    user: userId,
-                    status: "payment_pending",
-                    paymentStatus: "pending",
-                    razorpayOrderId: order.razorpayOrderId,
-                },
-                {
-                    $set: {
-                        status: "placed",
-                        paymentStatus: "paid",
-                        razorpayPaymentId: capturedPayment.id,
-                    },
-                },
-                { new: true, runValidators: true },
-            );
-            if (paidOrder) return { order: paidOrder, payment: null, keyId: getRazorpayKeyId(), alreadyPaid: true };
-            const latestOrder = await Order.findOne({ _id: order._id, user: userId });
-            if (latestOrder?.paymentStatus === "paid") {
-                return { order: latestOrder, payment: null, keyId: getRazorpayKeyId(), alreadyPaid: true };
-            }
-            throw new ApiError(409, "This order changed while payment was being checked.");
-        }
-    }
-
-    const payment = order.razorpayOrderId
-        ? {
-            id: order.razorpayOrderId,
-            amount: Math.round(order.totalAmount * 100),
+    const current = await reconcilePending(order, "retry");
+    const alreadyPaid = current.paymentStatus === "paid";
+    return {
+        order: current,
+        alreadyPaid,
+        keyId: getRazorpayKeyId(),
+        payment: alreadyPaid ? null : {
+            id: current.razorpayOrderId,
+            amount: Math.round(current.totalAmount * 100),
             currency: "INR",
-        }
-        : await createRazorpayOrder(order);
-    if (!order.razorpayOrderId) {
-        order.razorpayOrderId = payment.id;
-        await order.save();
-    }
-    return { order, payment, keyId: getRazorpayKeyId() };
+        },
+    };
 };
 
 const verifyRazorpayPaymentForOrder = async (userId, orderId, details) => {
@@ -258,123 +381,90 @@ const verifyRazorpayPaymentForOrder = async (userId, orderId, details) => {
         throw new ApiError(400, "Razorpay payment verification failed.");
     }
 
-    if (order.paymentStatus === "paid") {
-        if (order.razorpayPaymentId !== details.razorpay_payment_id) {
-            throw new ApiError(409, "A different payment is already recorded for this order.");
-        }
+    if (order.paymentStatus === "paid" && order.razorpayPaymentId === details.razorpay_payment_id) {
         return order;
     }
-    if (order.status !== "payment_pending") {
-        throw new ApiError(409, "This order is no longer awaiting payment.");
-    }
-
     const expectedAmount = Math.round(order.totalAmount * 100);
     let payment = await getRazorpayPayment(details.razorpay_payment_id);
-    if (
-        payment.order_id !== order.razorpayOrderId ||
-        payment.amount !== expectedAmount ||
-        payment.currency !== "INR"
-    ) {
+    if (!matchesPayment(order, payment) || payment.id !== details.razorpay_payment_id) {
         throw new ApiError(400, "The Razorpay payment details do not match this order.");
     }
-    if (payment.status === "authorized") {
-        payment = await captureRazorpayPayment(details.razorpay_payment_id, expectedAmount);
+    if (payment.status === "authorized" && order.status === "payment_pending") {
+        payment = await captureRazorpayPayment(payment.id, expectedAmount);
     }
-    if (payment.status !== "captured") {
-        throw new ApiError(409, "Payment has not been captured yet. Please retry or contact support.");
+    if (!matchesPayment(order, payment) || payment.id !== details.razorpay_payment_id ||
+        payment.status !== "captured") {
+        throw new ApiError(409, "Payment has not been confirmed yet. Check your order again shortly.");
     }
-
-    const updatedOrder = await Order.findOneAndUpdate(
-        {
-            _id: order._id,
-            user: userId,
-            status: "payment_pending",
-            paymentStatus: "pending",
-            razorpayOrderId: details.razorpay_order_id,
-        },
-        {
-            $set: {
-                status: "placed",
-                paymentStatus: "paid",
-                razorpayPaymentId: details.razorpay_payment_id,
-            },
-        },
-        { new: true, runValidators: true },
-    );
-    if (!updatedOrder) {
-        const latestOrder = await Order.findOne({ _id: order._id, user: userId });
-        if (
-            latestOrder?.paymentStatus === "paid" &&
-            latestOrder.razorpayPaymentId === details.razorpay_payment_id
-        ) return latestOrder;
-        throw new ApiError(409, "This order changed while payment was being verified.");
-    }
-    return updatedOrder;
+    const paid = await handleCapturedRazorpayPayment(payment, order);
+    if (!paid) throw new ApiError(409, "Order already closed. The additional payment requires a refund.");
+    return paid;
 };
 
 const refundLateRazorpayCapture = async (order, payment) => {
     const idempotencyKey = `rw_${order._id}_${payment.id}`;
-    const refund = await refundRazorpayPayment(payment.id, payment.amount, idempotencyKey);
-    if (refund.payment_id !== payment.id || !["pending", "processed", "failed"].includes(refund.status)) {
+    const refund = order.razorpayRefundId
+        ? await getRazorpayRefund(order.razorpayRefundId)
+        : await refundRazorpayPayment(payment.id, payment.amount, idempotencyKey);
+    if (refund?.payment_id !== payment.id || (refund.amount != null && refund.amount !== payment.amount) ||
+        !["pending", "processed", "failed"].includes(refund.status)) {
         throw new ApiError(502, "Razorpay returned an invalid refund response.");
     }
-    if (refund.status === "processed") {
-        await Order.updateOne(
-            { _id: order._id, status: "cancelled", razorpayPaymentId: payment.id, paymentStatus: "refund_pending" },
-            { $set: { paymentStatus: "refunded" } },
-        );
-    } else if (refund.status === "failed") {
-        await Order.updateOne(
-            { _id: order._id, status: "cancelled", razorpayPaymentId: payment.id, paymentStatus: "refund_pending" },
-            { $set: { paymentStatus: "refund_failed" } },
-        );
-    }
+    const status = { processed: "refunded", failed: "refund_failed", pending: "refund_pending" };
+    await Order.updateOne(
+        { _id: order._id, status: "cancelled", razorpayPaymentId: payment.id, paymentStatus: "refund_pending" },
+        { $set: {
+            paymentStatus: status[refund.status],
+            razorpayRefundId: refund.id,
+            ...(refund.status !== "pending" && { nextPaymentCheck: null }),
+        } },
+    );
 };
 
-const handleCapturedRazorpayPayment = async (payment) => {
+const handleCapturedRazorpayPayment = async (payment, knownOrder) => {
     if (!payment?.id || !payment.order_id || payment.status !== "captured") return;
-    const order = await Order.findOne({ razorpayOrderId: payment.order_id });
+    const order = knownOrder ?? await Order.findOne({ razorpayOrderId: payment.order_id, paymentMethod: "razorpay" });
     if (!order) return;
-    const expectedAmount = Math.round(order.totalAmount * 100);
-    if (payment.amount !== expectedAmount || payment.currency !== "INR") {
+    if (!matchesPayment(order, payment)) {
         throw new ApiError(400, "Razorpay payment does not match its order.");
     }
-
-    if (order.status === "payment_pending" && order.paymentStatus === "pending") {
-        const paidOrder = await Order.findOneAndUpdate(
-            { _id: order._id, status: "payment_pending", paymentStatus: "pending", razorpayOrderId: payment.order_id },
-            { $set: { status: "placed", paymentStatus: "paid", razorpayPaymentId: payment.id } },
-            { new: true, runValidators: true },
+    if (order.status === "payment_pending") {
+        const paid = await Order.findOneAndUpdate(
+            pendingFilter(order),
+            { $set: { status: "placed", paymentStatus: "paid", razorpayPaymentId: payment.id, nextPaymentCheck: null } },
+            { returnDocument: "after", runValidators: true },
         );
-        if (paidOrder) return;
+        if (paid) {
+            if (paid.stockState === "held") {
+                await finishStock(paid).catch((error) => logServiceError("stock.cleanup_failed", error));
+            }
+            return paid;
+        }
     }
 
-    const latestOrder = await Order.findById(order._id);
-    if (latestOrder?.paymentStatus === "paid" && latestOrder.razorpayPaymentId === payment.id) return;
-    if (latestOrder?.status === "cancelled" || (latestOrder?.paymentStatus === "paid" && latestOrder.razorpayPaymentId !== payment.id)) {
-        if (latestOrder.status === "cancelled") {
-            await Order.updateOne(
-                { _id: latestOrder._id, status: "cancelled", paymentStatus: "pending" },
-                { $set: { paymentStatus: "refund_pending", razorpayPaymentId: payment.id } },
-            );
-            const refundOrder = await Order.findById(latestOrder._id);
-            if (refundOrder?.paymentStatus === "refund_pending" && refundOrder.razorpayPaymentId === payment.id) {
-                await refundLateRazorpayCapture(refundOrder, payment);
-            } else {
-                await refundRazorpayPayment(payment.id, payment.amount, `rw_${latestOrder._id}_${payment.id}`);
-            }
+    const latest = await Order.findById(order._id);
+    if (latest?.paymentStatus === "paid" && latest.razorpayPaymentId === payment.id) return latest;
+    if (latest?.status === "cancelled") {
+        // Claim once, including legacy cancelled orders marked pending. Maintenance
+        // resumes a timed-out refund with the same Razorpay idempotency key.
+        const claim = await Order.updateOne(
+            { _id: order._id, status: "cancelled", paymentStatus: { $in: ["pending", "unpaid"] } },
+            { $set: {
+                paymentStatus: "refund_pending", razorpayPaymentId: payment.id,
+                nextPaymentCheck: new Date(Date.now() + 5 * 60_000),
+            } },
+        );
+        if (claim.matchedCount) {
+            await refundLateRazorpayCapture(order, payment);
             return;
         }
-        await refundRazorpayPayment(payment.id, payment.amount, `rw_${latestOrder._id}_${payment.id}`);
-        return;
+        const current = await Order.findById(order._id);
+        if (current?.razorpayPaymentId === payment.id) return;
+    } else if (latest?.paymentStatus !== "paid") {
+        throw new ApiError(409, "Order changed during payment reconciliation.");
     }
-    if (latestOrder?.paymentStatus === "refund_pending" && latestOrder.razorpayPaymentId === payment.id) {
-        await refundLateRazorpayCapture(latestOrder, payment);
-        return;
-    }
-    if (!latestOrder || latestOrder.paymentStatus !== "paid") {
-        throw new ApiError(409, "Order changed while the Razorpay payment was being reconciled.");
-    }
+    // A different capture must never replace the original payment.
+    await refundRazorpayPayment(payment.id, payment.amount, `rw_${order._id}_${payment.id}`);
 };
 
 const handleRazorpayWebhook = async (event) => {
@@ -388,12 +478,48 @@ const handleRazorpayWebhook = async (event) => {
         await Order.updateOne(
             {
                 razorpayPaymentId: refund.payment_id,
+                status: "cancelled",
+                $or: [{ razorpayRefundId: null }, { razorpayRefundId: refund.id }],
                 paymentStatus: event.event === "refund.processed"
                     ? { $in: ["refund_pending", "refund_failed"] }
                     : "refund_pending",
             },
-            { $set: { paymentStatus: event.event === "refund.processed" ? "refunded" : "refund_failed" } },
+            { $set: {
+                paymentStatus: event.event === "refund.processed" ? "refunded" : "refund_failed",
+                nextPaymentCheck: null, razorpayRefundId: refund.id,
+            } },
         );
+    }
+};
+
+const checkClosedOrder = async (order, now) => {
+    if (order.paymentStatus === "refund_pending" && order.razorpayRefundId) {
+        return refundLateRazorpayCapture(order, {
+            id: order.razorpayPaymentId, amount: Math.round(order.totalAmount * 100),
+        });
+    }
+    const attempts = await fetchAttempts(order);
+    const payment = attempts.find((item) => order.razorpayPaymentId
+        ? item.id === order.razorpayPaymentId
+        : ["captured", "refunded"].includes(item.status));
+    const filter = { _id: order._id, status: "cancelled", paymentStatus: order.paymentStatus };
+    if (payment?.status === "refunded") {
+        await Order.updateOne(filter, { $set: {
+            paymentStatus: "refunded", razorpayPaymentId: payment.id, nextPaymentCheck: null,
+        } });
+    } else if (payment?.status === "captured") {
+        if (order.paymentStatus === "refund_pending") {
+            await refundLateRazorpayCapture(order, payment);
+        } else {
+            await handleCapturedRazorpayPayment(payment, order);
+        }
+    } else if (order.paymentStatus === "unpaid" &&
+        attempts.every((item) => item.status === "failed")) {
+        // One follow-up after the checkout window, then one the next day.
+        const lastCheck = new Date(order.cancelledAt).getTime() + 24 * 60 * 60_000;
+        await Order.updateOne(filter, { $set: {
+            nextPaymentCheck: now < lastCheck ? new Date(lastCheck) : null,
+        } });
     }
 };
 
@@ -403,39 +529,40 @@ const expireStaleRazorpayOrders = async (now = Date.now()) => {
     expirationRunInProgress = true;
     try {
         const cutoff = new Date(now - PAYMENT_PENDING_TTL_MS);
+        if (Order.db.readyState === 1) {
+            const unfinished = await Order.find({ $or: [
+                { stockState: "building", createdAt: { $lte: cutoff } },
+                { stockState: { $in: ["discarding", "releasing", "legacy_release"] } },
+                { stockState: "held", paymentStatus: "paid" },
+            ] }).limit(25).lean();
+            for (const order of unfinished) {
+                await finishStock(order).catch((error) => logServiceError("stock.recovery_failed", error));
+            }
+        }
         const orders = await Order.find({
             paymentMethod: "razorpay",
-            paymentStatus: "pending",
-            status: "payment_pending",
-            createdAt: { $lte: cutoff },
-        }).sort({ createdAt: 1 }).limit(25).lean();
+            $or: [
+                { status: "payment_pending", paymentStatus: "pending", ...publishedOrder, createdAt: { $lte: cutoff },
+                    $or: [{ nextPaymentCheck: null }, { nextPaymentCheck: { $lte: new Date(now) } }] },
+                { status: "cancelled", paymentStatus: { $in: ["unpaid", "refund_pending"] },
+                    nextPaymentCheck: { $lte: new Date(now) } },
+                { status: "cancelled", paymentStatus: "refund_pending", nextPaymentCheck: null },
+            ],
+        }).sort({ nextPaymentCheck: 1, createdAt: 1 }).limit(25).lean();
 
         for (const order of orders) {
-            const gatewayPayments = await getRazorpayOrderPayments(order.razorpayOrderId);
-            const payments = gatewayPayments.items || [];
-            const captured = payments.find((payment) => payment.status === "captured");
-            if (captured) {
-                await handleCapturedRazorpayPayment(captured);
-                continue;
-            }
-            if (payments.some((payment) => !["failed", "refunded"].includes(payment.status))) continue;
-
-            const expiredOrder = await Order.findOneAndUpdate(
-                { _id: order._id, status: "payment_pending", paymentStatus: "pending" },
-                { $set: { status: "cancelled", cancelledAt: new Date(now) } },
-                { new: true },
-            );
-            if (!expiredOrder) continue;
             try {
-                await restoreReservations(expiredOrder.items
-                    .filter((item) => item.product)
-                    .map((item) => ({ productId: item.product, quantity: item.quantity })));
-            } catch (error) {
-                await Order.updateOne(
-                    { _id: expiredOrder._id, status: "cancelled", paymentStatus: "pending" },
-                    { $set: { status: "payment_pending", cancelledAt: null } },
+                // Defer this row so a gateway outage or processing attempt cannot starve the batch.
+                const claim = await Order.updateOne(
+                    { _id: order._id, status: order.status, paymentStatus: order.paymentStatus,
+                        nextPaymentCheck: order.nextPaymentCheck ?? null },
+                    { $set: { nextPaymentCheck: new Date(now + 5 * 60_000) } },
                 );
-                throw error;
+                if (!claim.matchedCount) continue;
+                if (order.status === "cancelled") await checkClosedOrder(order, now);
+                else await reconcilePending(order, "expire", now);
+            } catch (error) {
+                logServiceError("razorpay.reconciliation_failed", error);
             }
         }
     } finally {
@@ -444,11 +571,14 @@ const expireStaleRazorpayOrders = async (now = Date.now()) => {
 };
 
 const getUserOrders = async (userId) =>
-    Order.find({ user: userId }).sort({ createdAt: -1 }).limit(100).lean();
+    Order.find({ user: userId, ...publishedOrder }).sort({ createdAt: -1 }).limit(100).lean();
 
 const getUserOrder = async (userId, orderId) => {
-    const order = await Order.findOne({ _id: orderId, user: userId }).lean();
+    const order = await Order.findOne({ _id: orderId, user: userId, ...publishedOrder }).lean();
     if (!order) throw new ApiError(404, "Order not found.");
+    if (order.status === "payment_pending") {
+        order.paymentDeadlinePassed = Date.now() >= order.createdAt.getTime() + PAYMENT_PENDING_TTL_MS;
+    }
     return order;
 };
 
@@ -499,8 +629,18 @@ const cancelPlacedOrder = async ({ orderId, userId }) => {
     return order;
 };
 
-const cancelUserOrder = async (userId, orderId) =>
-    cancelPlacedOrder({ userId, orderId });
+const cancelUserOrder = async (userId, orderId) => {
+    if (!userId) throw new ApiError(401, "Authentication required.");
+    const order = await Order.findOne({ _id: orderId, user: userId });
+    if (!order) throw new ApiError(404, "Order not found.");
+    if (order.paymentMethod === "razorpay") {
+        if (order.status !== "payment_pending" || order.paymentStatus !== "pending") {
+            throw new ApiError(409, "This order cannot be cancelled. Paid orders require a refund.");
+        }
+        return reconcilePending(order, "cancel");
+    }
+    return cancelPlacedOrder({ userId, orderId });
+};
 
 const cancelAdminOrder = async (orderId) => cancelPlacedOrder({ orderId });
 
