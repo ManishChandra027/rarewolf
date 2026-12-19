@@ -312,10 +312,14 @@ const Header = ({
 
           <Link
             to={isAuthenticated ? "/account" : "/login"}
-            aria-label={isAuthenticated ? "My account" : "Log in"}
+            aria-label={isAuthenticated ? "My account" : undefined}
             className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-soft"
           >
-            <User size={20} />
+            {isAuthenticated ? (
+              <User size={20} />
+            ) : (
+              <span className="text-sm font-semibold text-rarewolf-primary">Login</span>
+            )}
           </Link>
 
           <button
@@ -364,7 +368,14 @@ const Header = ({
               Deliver to · {deliveryLocation}
             </Link>
             {isAuthenticated && (
-              <Button variant="ghost" onClick={handleLogout} loading={loggingOut} disabled={loggingOut}>
+              <Button
+                variant="ghost"
+                fullWidth
+                className="justify-start!"
+                onClick={handleLogout}
+                loading={loggingOut}
+                disabled={loggingOut}
+              >
                 <LogOut size={16} /> Logout
               </Button>
             )}

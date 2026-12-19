@@ -38,7 +38,28 @@
   body {
     @apply bg-canvas font-sans text-ink antialiased;
   }
+
+  :where(
+    a[href], button, select, summary, [role="button"], [role="link"],
+    input:is([type="button"], [type="submit"], [type="reset"], [type="checkbox"], [type="radio"], [type="file"]),
+    label:has(input:is([type="checkbox"], [type="radio"], [type="file"]):enabled)
+  ),
+  input[type="file"]::file-selector-button {
+    cursor: pointer;
+  }
+
+  :disabled,
+  [aria-disabled="true"],
+  input[type="file"]:disabled::file-selector-button {
+    cursor: not-allowed;
+  }
+
   :focus-visible {
     @apply outline-2 outline-offset-2 outline-rarewolf-primary;
   }
+}
+
+/* Loading buttons are also disabled. Override their disabled cursor. */
+button[aria-busy="true"] {
+  cursor: wait;
 }

@@ -90,7 +90,7 @@ const ProductDetails = () => {
   const currentImage = images[selectedImage] || images[0];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 lg:mx-auto lg:max-w-6xl lg:space-y-3">
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm text-ink-muted">
         <Link to="/" className="hover:text-rarewolf-primary">Home</Link>
         <ChevronRight size={14} />
@@ -105,8 +105,14 @@ const ProductDetails = () => {
         <span className="max-w-56 truncate text-ink-secondary">{product.name}</span>
       </nav>
 
-      <article className="grid gap-6 rounded-2xl border border-line bg-white p-4 shadow-card sm:p-6 lg:grid-cols-2 lg:gap-10">
-        <div className="min-w-0">
+      <article className="grid gap-6 rounded-2xl border border-line bg-white p-4 shadow-card sm:p-6 lg:grid-cols-[42%_1fr] lg:gap-8 lg:p-5">
+        <div
+          className={`min-w-0 lg:mx-auto lg:w-full lg:self-center ${
+            images.length > 1
+              ? "lg:max-w-[max(16rem,calc(100dvh-15.5rem))]"
+              : "lg:max-w-[max(16rem,calc(100dvh-11.25rem))]"
+          }`}
+        >
           <div className="relative aspect-square overflow-hidden rounded-xl bg-soft">
             {product.discount > 0 && (
               <span className="absolute left-3 top-3 z-10 rounded bg-rarewolf-primary px-2 py-1 text-xs font-bold text-white">
@@ -125,7 +131,7 @@ const ProductDetails = () => {
             />
           </div>
           {images.length > 1 && (
-            <div className="mt-3 grid grid-cols-5 gap-2">
+            <div className="mt-3 grid grid-cols-5 gap-2 lg:max-w-78">
               {images.map((image, index) => (
                 <button
                   key={`${image.url}-${index}`}
@@ -144,23 +150,23 @@ const ProductDetails = () => {
           )}
         </div>
 
-        <div className="flex min-w-0 flex-col">
+        <div className="flex min-w-0 flex-col lg:justify-center">
           {product.category?.name && (
             <p className="text-sm font-semibold text-rarewolf-primary">{product.category.name}</p>
           )}
           <div className="mt-2 flex items-start justify-between gap-3">
-            <h1 className="text-2xl font-bold leading-tight text-ink sm:text-3xl">
+            <h1 className="text-2xl font-bold leading-tight text-ink sm:text-3xl lg:text-2xl">
               {product.name}
             </h1>
             <WishlistButton product={product} />
           </div>
 
-          <div className="mt-3 flex items-center gap-1.5 text-sm text-ink-secondary">
+          <div className="mt-3 lg:mt-2 flex items-center gap-1.5 text-sm text-ink-secondary">
             <Star size={16} className="fill-rating text-rating" />
             <span>{Number(product.rating || 0).toFixed(1)}</span>
           </div>
 
-          <div className="mt-5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <div className="mt-5 lg:mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="text-3xl font-bold text-ink">
               ₹{Number(product.price).toLocaleString("en-IN")}
             </span>
@@ -180,11 +186,11 @@ const ProductDetails = () => {
             {product.stock > 0 && <span className="font-normal text-ink-muted">({product.stock} available)</span>}
           </p>
 
-          <div className="mt-6 max-w-sm">
+          <div className="mt-6 max-w-sm lg:mt-4">
             <AddToCartButton product={product} />
           </div>
 
-          <div className="mt-7 border-t border-line pt-5">
+          <div className="mt-7 border-t border-line pt-5 lg:mt-4 lg:pt-3">
             <h2 className="font-semibold text-ink">Product details</h2>
             <p className="mt-2 whitespace-pre-line text-sm leading-6 text-ink-secondary">
               {product.description}
