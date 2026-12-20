@@ -6,6 +6,7 @@ import { RouterProvider } from "react-router-dom";
 import store from "./app/store.js";
 import appRouter from "./routes/AppRouter.jsx";
 import "./index.css";
+import "@fontsource-variable/inter";
 
 createRoot(document.getElementById("root")).render(
   // <StrictMode>

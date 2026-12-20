@@ -89,6 +89,9 @@ const validateEnvironment = (env = process.env) => {
         throw new Error("PORT must be an integer between 1 and 65535.");
     }
     const smtpPort = Number(env.SMTP_PORT);
+    if (env.ORDER_EMAILS_ENABLED !== undefined && !/^(true|false)$/i.test(env.ORDER_EMAILS_ENABLED)) {
+        throw new Error("ORDER_EMAILS_ENABLED must be true or false.");
+    }
     if (!Number.isInteger(smtpPort) || smtpPort < 1 || smtpPort > 65535) {
         throw new Error("SMTP_PORT must be an integer between 1 and 65535.");
     }

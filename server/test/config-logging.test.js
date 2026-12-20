@@ -27,6 +27,8 @@ const validEnv = () => ({
 test("environment validator accepts production-shaped settings and rejects unsafe config", () => {
   const result = validateEnvironment(validEnv());
   assert.equal(result.port, 8080);
+  assert.doesNotThrow(() => validateEnvironment({ ...validEnv(), ORDER_EMAILS_ENABLED: "false" }));
+  assert.throws(() => validateEnvironment({ ...validEnv(), ORDER_EMAILS_ENABLED: "yes" }), /ORDER_EMAILS_ENABLED/);
   assert.deepEqual(result.origins, ["http://localhost:5173", "https://store.example.com"]);
 
     const productionEnv = validEnv();

@@ -1,6 +1,7 @@
 import Order from "../models/order.model.js";
 import Product from "../models/product.model.js";
 import { cancelAdminOrder } from "./order.service.js";
+import { orderEvents } from "./orderEmail.service.js";
 import ApiError from "../utils/ApiError.js";
 
 const paginationFor = (total, page, limit) => {
@@ -75,23 +76,37 @@ const transitions = {
     delivered: ["shipped"],
 };
 
-const updateAdminOrderStatus = async (orderId, status) => {
-    if (status === "cancelled") return cancelAdminOrder(orderId);
+const updateAdminOrderStatus = async (orderId, status, adminId, reason) => {
+    if (status === "cancelled") return cancelAdminOrder(orderId, adminId, reason);
 
     const allowedPreviousStatuses = transitions[status];
     if (!allowedPreviousStatuses) throw new ApiError(400, "Unsupported order status transition.");
 
+    // Delivery confirms COD collection. Online orders must already be paid.
+    const delivering = status === "delivered";
     const order = await Order.findOneAndUpdate(
-        { _id: orderId, status: { $in: allowedPreviousStatuses } },
-        { $set: { status } },
-        { new: true, runValidators: true },
+        {
+            _id: orderId,
+            status: { $in: allowedPreviousStatuses },
+            $or: [
+                { paymentMethod: "cod", paymentStatus: "pending" },
+                { paymentMethod: "cod", paymentStatus: "paid" },
+                { paymentMethod: "razorpay", paymentStatus: "paid" },
+            ],
+        },
+        {
+            $set: delivering ? { status, paymentStatus: "paid" } : { status },
+            $push: { statusHistory: { status, timestamp: new Date(), actor: "admin", actorId: adminId } },
+        },
+        { returnDocument: "after", runValidators: true },
     );
     if (!order) {
         const exists = await Order.exists({ _id: orderId });
         if (!exists) throw new ApiError(404, "Order not found.");
         throw new ApiError(409, "This order cannot move to the requested status.");
     }
-    return order; 
+    if (delivering) orderEvents.emit("transition", order);
+    return order;
 };
 
 export {

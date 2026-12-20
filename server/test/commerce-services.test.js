@@ -13,6 +13,7 @@ import {
 } from "../src/services/address.service.js";
 import { addCartItem } from "../src/services/cart.service.js";
 import { createOrderFromCart } from "../src/services/order.service.js";
+import { orderEvents } from "../src/services/orderEmail.service.js";
 import { getProductBySlug, listProducts } from "../src/services/catalog.service.js";
 import { getUserOrders } from "../src/services/order.service.js";
 
@@ -164,7 +165,12 @@ test("checkout writes immutable product, price, and delivery-address snapshots",
     deleteOne: async () => ({}),
   });
 
+  const notify = t.mock.fn();
+  orderEvents.on("transition", notify);
+  t.after(() => orderEvents.off("transition", notify));
   const order = await createOrderFromCart("user-a", "address-1");
+  assert.equal(notify.mock.callCount(), 1);
+  assert.equal(notify.mock.calls[0].arguments[0], order);
   assert.equal(order, createdOrder);
   assert.deepEqual(order.items[0], {
     product: "product-1",
@@ -179,6 +185,10 @@ test("checkout writes immutable product, price, and delivery-address snapshots",
   assert.equal(order.subtotal, 3999);
   assert.equal(order.totalAmount, 3999);
   assert.equal(order.status, "placed");
+  assert.equal(order.statusHistory.length, 1);
+  assert.equal(order.statusHistory[0].status, "placed");
+  assert.equal(order.statusHistory[0].actor, "customer");
+  assert.ok(order.statusHistory[0].timestamp instanceof Date);
   assert.equal(order.paymentStatus, "pending");
 
   product.name = "Renamed jacket";

@@ -186,10 +186,10 @@ const Header = ({
   };
 
   return (
-    <header className="sticky top-0 z-50 border-b border-line bg-white">
+    <header className="sticky top-0 z-50 border-b border-line bg-white font-medium">
       {/* Main header */}
       <div className="mx-auto flex min-h-16 max-w-350 items-center gap-1 px-2 py-2 min-[400px]:gap-3 min-[400px]:px-4 sm:px-6 lg:gap-6">
-        <Logo />
+        <Logo className="font-bold!" />
 
         {/* Desktop search */}
         <form
@@ -265,7 +265,7 @@ const Header = ({
             <ShoppingCart size={19} />
             Cart
             {visibleCartCount > 0 && (
-              <span className="absolute -right-3 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-rarewolf-primary px-1 text-[10px] font-bold text-white">
+              <span className="absolute -right-3 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-rarewolf-primary px-1 text-[10px] font-semibold text-white">
                 {visibleCartCount}
               </span>
             )}
@@ -304,7 +304,7 @@ const Header = ({
           >
             <ShoppingCart size={20} />
             {visibleCartCount > 0 && (
-              <span className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rarewolf-primary px-1 text-[10px] font-bold text-white">
+              <span className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rarewolf-primary px-1 text-[10px] font-semibold text-white">
                 {visibleCartCount}
               </span>
             )}

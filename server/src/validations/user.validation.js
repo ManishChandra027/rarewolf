@@ -12,6 +12,7 @@ const phone = Joi.string()
     });
 
 export const updateAccountDetailsSchema = Joi.object({
+    orderEmailsEnabled: Joi.boolean().strict(),
     fullName: Joi.string().trim().min(2).max(80),
 
     email,

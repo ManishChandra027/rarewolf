@@ -25,10 +25,27 @@ const getOrder = asyncHandler(async (req, res) => {
     return res.status(200).json(new ApiResponse(200, { order }, "Admin order fetched successfully."));
 });
 
+export const updateOrderStatuses = asyncHandler(async (req, res) => {
+    const { orderIds, status, reason } = req.validated.body;
+    const results = [];
+    for (const orderId of orderIds) {
+        try {
+            const order = await adminOperationsService.updateAdminOrderStatus(orderId, status, req.user._id, reason);
+            results.push({ orderId, updated: true, status: order.status });
+        } catch (error) {
+            if (![404, 409].includes(error.statusCode)) throw error;
+            results.push({ orderId, updated: false, message: error.message });
+        }
+    }
+    res.json(new ApiResponse(200, { results }, "Order status requests processed."));
+});
+
 const updateOrderStatus = asyncHandler(async (req, res) => {
     const order = await adminOperationsService.updateAdminOrderStatus(
         req.validated.params.orderId,
         req.validated.body.status,
+        req.user._id,
+        req.validated.body.reason,
     );
     return res.status(200).json(new ApiResponse(200, { order }, "Order status updated successfully."));
 });

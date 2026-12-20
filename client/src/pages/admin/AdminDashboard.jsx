@@ -3,7 +3,8 @@ import { Link } from "react-router-dom";
 import { Boxes, ClipboardList, Package, Users } from "lucide-react";
 import Button from "../../components/common/Button";
 import Loader from "../../components/common/Loader";
-import { getAdminDashboard } from "../../services/adminService";
+import { getAdminDashboard, updateOrderEmails } from "../../services/adminService";
+import OrderEmailSwitch from "../../components/common/OrderEmailSwitch";
 import LogoIcon from "../../components/logo/LogoIcon";
 
 const cards = [
@@ -124,6 +125,17 @@ const AdminDashboard = () => {
                 </Link>
               ))}
             </div>
+            {dashboard.orderEmails && (
+              <OrderEmailSwitch
+                admin
+                enabled={dashboard.orderEmails.enabled}
+                locked={!dashboard.orderEmails.serverEnabled}
+                onSave={async (enabled) => {
+                  const { data } = await updateOrderEmails(enabled);
+                  setDashboard((current) => ({ ...current, orderEmails: data.orderEmails }));
+                }}
+              />
+            )}
             <div className="grid gap-5 xl:grid-cols-2">
               <section className="overflow-hidden rounded-xl border border-line bg-white shadow-card">
                 <div className="flex items-center justify-between border-b border-line px-5 py-4">

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import Button from "../components/common/Button";
 import FormField from "../components/common/FormField";
+import useOtpCooldown from "../hooks/useOtpCooldown";
 import {
   forgotPassword,
   resetPassword,
@@ -23,6 +24,7 @@ export default function ForgotPassword() {
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
+  const cooldown = useOtpCooldown("reset");
   const navigate = useNavigate();
   const {
     register,
@@ -37,9 +39,12 @@ export default function ForgotPassword() {
   const newPassword = useWatch({ control, name: "newPassword" });
 
   const resendCode = async () => {
+    if (loading || resending || cooldown.seconds) return;
     setResending(true);
     try {
-      await forgotPassword({ email: getValues("email").trim().toLowerCase() });
+      const email = getValues("email").trim().toLowerCase();
+      await forgotPassword({ email });
+      cooldown.start(email);
       toast.success(
         "If this email belongs to an account, a new reset code has been sent.",
       );
@@ -51,10 +56,17 @@ export default function ForgotPassword() {
   };
 
   const submit = async (values) => {
+    if (loading || resending) return;
     setLoading(true);
     try {
       if (step === 0) {
-        await forgotPassword({ email: values.email.trim().toLowerCase() });
+        const email = values.email.trim().toLowerCase();
+        if (cooldown.resume(email)) {
+          setStep(1);
+          return;
+        }
+        await forgotPassword({ email });
+        cooldown.start(email);
         toast.success(
           "If this email belongs to an account, a reset code has been sent.",
         );
@@ -92,6 +104,7 @@ export default function ForgotPassword() {
             type="button"
             variant="ghost"
             size="sm"
+            disabled={loading || resending}
             onClick={() => setStep(0)}
             className="ml-1 h-auto px-1 py-0 text-xs"
           >
@@ -174,7 +187,7 @@ export default function ForgotPassword() {
             />
           </>
         )}
-        <Button type="submit" fullWidth loading={loading}>
+        <Button type="submit" fullWidth loading={loading} disabled={resending}>
           {buttonLabels[step]}
         </Button>
         {step === 1 && (
@@ -184,10 +197,10 @@ export default function ForgotPassword() {
             fullWidth
             className="mt-2"
             loading={resending}
-            disabled={loading || resending}
+            disabled={loading || resending || cooldown.seconds > 0}
             onClick={resendCode}
           >
-            Resend reset code
+            {cooldown.seconds ? `Resend in ${cooldown.seconds}s` : "Resend reset code"}
           </Button>
         )}
         {step === 2 && (

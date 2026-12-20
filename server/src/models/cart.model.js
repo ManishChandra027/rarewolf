@@ -21,6 +21,10 @@ const cartSchema = new Schema(
             unique: true,
         },
         items: { type: [cartItemSchema], default: [] },
+        lastReorder: {
+            order: { type: Schema.Types.ObjectId, ref: "Order" },
+            at: Date,
+        },
     },
     { timestamps: true }
 );

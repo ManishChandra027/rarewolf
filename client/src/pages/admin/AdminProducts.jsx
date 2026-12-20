@@ -1,3 +1,4 @@
+import ConfirmDialog from "../../components/common/ConfirmDialog";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Pencil, Plus, Search, ToggleLeft, ToggleRight } from "lucide-react";
@@ -16,6 +17,7 @@ const AdminProducts = () => {
   const [query, setQuery] = useState({ search: "", status: "all", page: 1 });
   const [loading, setLoading] = useState(true);
   const [pendingId, setPendingId] = useState("");
+  const [deactivating, setDeactivating] = useState(null);
   const [error, setError] = useState("");
   const [retryKey, setRetryKey] = useState(0);
 
@@ -51,23 +53,20 @@ const AdminProducts = () => {
   };
 
   const toggleProduct = async (product) => {
-    if (product.isActive) {
-      const confirmed = window.confirm(
-        `Deactivate “${product.name}”? It will no longer appear in the store.`,
-      );
-      if (!confirmed) return;
-    }
     setPendingId(product._id);
-    setLoading(true);
+    let changed = false;
+    if (!product.isActive) setLoading(true);
     setError("");
     try {
       if (product.isActive) await deactivateAdminProduct(product._id);
       else await setAdminProductActive(product._id, true);
+      changed = true;
       const response = await getAdminProducts({ ...query, limit: 12 });
       setProducts(response.data.products || []);
       setPagination(response.data.pagination || {});
     } catch (requestError) {
       setError(requestError.message || "Product status could not be changed.");
+      if (product.isActive && !changed) throw requestError;
     } finally {
       setPendingId("");
       setLoading(false);
@@ -76,6 +75,16 @@ const AdminProducts = () => {
 
   return (
     <section className="space-y-5">
+      <ConfirmDialog
+        open={Boolean(deactivating)}
+        title="Deactivate product?"
+        message={`“${deactivating?.name}” will no longer appear in the store.`}
+        variant="danger"
+        confirmText="Deactivate"
+        loading={pendingId === deactivating?._id}
+        onConfirm={() => toggleProduct(deactivating)}
+        onClose={() => setDeactivating(null)}
+      />
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-sm font-semibold uppercase tracking-[0.16em] text-rarewolf-primary">
@@ -238,7 +247,11 @@ const AdminProducts = () => {
                             variant="ghost"
                             size="icon"
                             loading={pendingId === product._id}
-                            onClick={() => toggleProduct(product)}
+                            onClick={() =>
+                              product.isActive
+                                ? setDeactivating(product)
+                                : toggleProduct(product)
+                            }
                           >
                             {product.isActive ? (
                               <ToggleRight size={19} />

@@ -1,10 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useEffectEvent } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { useNavigate } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 
 import Button from "../../components/common/Button";
+import useOtpCooldown from "../../hooks/useOtpCooldown";
 import FormField from "../../components/common/FormField";
 import { selectUser } from "../../features/auth/authSelector";
 import { updateUser } from "../../features/auth/authSlice";
@@ -21,7 +22,9 @@ export default function VerifyEmail() {
 function VerificationForm({ user }) {
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const [sending, setSending] = useState(Boolean(user?.email && !user.isVerified));
+  const cooldown = useOtpCooldown("verify", user?.email);
+  const [sending, setSending] = useState(Boolean(user?.email && !user.isVerified && !cooldown.seconds));
+  const autoSend = useRef(sending);
   const [checking, setChecking] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
   const {
@@ -33,6 +36,7 @@ function VerificationForm({ user }) {
   const sendCode = () =>
     requestEmailVerification()
       .then(() => {
+        cooldown.start();
         setCodeSent(true);
         toast.success("Verification code sent to your email.");
       })
@@ -40,11 +44,13 @@ function VerificationForm({ user }) {
         toast.error(error.message || "Unable to send verification code.");
       })
       .finally(() => setSending(false));
+  const sendInitialCode = useEffectEvent(sendCode);
   useEffect(() => {
-    if (user?.email && !user?.isVerified) {
-      sendCode();
+    if (autoSend.current) {
+      autoSend.current = false;
+      sendInitialCode();
     }
-  }, [user?.email, user?.isVerified]);
+  }, []);
 
   if (user?.isVerified) {
     return (
@@ -89,14 +95,14 @@ function VerificationForm({ user }) {
         variant="secondary"
         size="sm"
         loading={sending}
-        disabled={checking}
+        disabled={checking || cooldown.seconds > 0}
         onClick={() => {
           setSending(true);
           sendCode();
         }}
         className="mt-5"
       >
-        Send verification code
+        {cooldown.seconds ? `Resend in ${cooldown.seconds}s` : "Resend verification code"}
       </Button>
       {codeSent && (
         <p role="status" className="mt-2 text-xs text-success">

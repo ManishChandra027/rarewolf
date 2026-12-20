@@ -26,6 +26,15 @@ const deliveryAddressSchema = new Schema(
     { _id: false }
 );
 
+const statuses = ["payment_pending", "placed", "processing", "shipped", "delivered", "cancelled"];
+const historyEntry = new Schema({
+    status: { type: String, enum: statuses, required: true },
+    timestamp: { type: Date, required: true },
+    actor: { type: String, enum: ["customer", "admin", "system"], required: true },
+    actorId: { type: Schema.Types.ObjectId, ref: "User", select: false },
+    reason: { type: String, trim: true, maxlength: 200 },
+}, { _id: false });
+
 const orderSchema = new Schema(
     {
         user: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
@@ -43,11 +52,17 @@ const orderSchema = new Schema(
         razorpayRefundId: { type: String, default: null },
         status: {
             type: String,
-            enum: ["payment_pending", "placed", "processing", "shipped", "delivered", "cancelled"],
+            enum: statuses,
             default: "placed",
             index: true,
         },
         cancelledAt: { type: Date, default: null },
+        statusHistory: { type: [historyEntry], default: [] },
+        emailAttempts: {
+            type: [{ type: String, enum: ["placed", "shipped", "delivered", "cancelled"] }],
+            select: false,
+            default: undefined,
+        },
     },
     { timestamps: true }
 );

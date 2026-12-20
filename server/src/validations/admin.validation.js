@@ -1,5 +1,9 @@
 import Joi from "joi";
 
+export const orderEmailSettingsSchema = Joi.object({
+    enabled: Joi.boolean().strict().required(),
+}).required().unknown(false);
+
 const objectId = Joi.string().hex().length(24).messages({
     "string.length": "Resource ID must be a valid MongoDB ID.",
 });
@@ -85,7 +89,16 @@ export const adminOrderListSchema = Joi.object({
 
 export const adminOrderStatusSchema = Joi.object({
     status: Joi.string().valid("processing", "shipped", "delivered", "cancelled").required(),
+    reason: Joi.when("status", {
+        is: "cancelled",
+        then: Joi.string().trim().max(200).empty(""),
+        otherwise: Joi.forbidden(),
+    }),
 }).unknown(false);
+
+export const bulkOrderStatusSchema = adminOrderStatusSchema.keys({
+    orderIds: Joi.array().items(objectId.lowercase()).min(1).max(50).unique().required(),
+});
 
 export const adminOrderIdSchema = Joi.object({
     orderId: objectId,

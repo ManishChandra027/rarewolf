@@ -6,6 +6,7 @@ import { validateEnvironment } from "./config/env.js";
 import { logInfo, logServiceError, writeLog } from "./utils/logger.js";
 import mongoose from "mongoose";
 import { expireStaleRazorpayOrders } from "./services/order.service.js";
+import { orderEvents, sendOrderNotification } from "./services/orderEmail.service.js";
 
 const startServer = async () => {
     let config;
@@ -18,6 +19,7 @@ const startServer = async () => {
     }
     const { port } = config;
     await connectDb();
+    orderEvents.on("transition", sendOrderNotification);
 
     // const server = app.listen(port, () => logInfo("server.listening", { port }));
 

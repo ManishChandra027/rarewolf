@@ -3,6 +3,7 @@ import test from "node:test";
 import { createHmac } from "node:crypto";
 
 import Order from "../src/models/order.model.js";
+import { orderEvents } from "../src/services/orderEmail.service.js";
 import Product from "../src/models/product.model.js";
 import {
   cancelUserOrder,
@@ -34,6 +35,9 @@ const setCredentials = (t) => {
 };
 
 test("stale Razorpay order with no payment attempts expires and restores stock", async (t) => {
+  const notify = t.mock.fn();
+  orderEvents.on("transition", notify);
+  t.after(() => orderEvents.off("transition", notify));
   setCredentials(t);
   const order = {
     _id: "order-expired",
@@ -65,6 +69,7 @@ test("stale Razorpay order with no payment attempts expires and restores stock",
 
   await expireStaleRazorpayOrders(Date.now());
   assert.equal(order.status, "cancelled");
+  assert.equal(notify.mock.callCount(), 0);
   assert.equal(stock, 3);
 });
 
@@ -156,7 +161,11 @@ function fixture(t) {
     if (key === "$or") return value.some(matches);
     return value?.$in ? value.$in.includes(order[key]) : (order[key] ?? null) === value;
   });
-  const update = (filter, change) => matches(filter) ? Object.assign(order, change.$set) : null;
+  const update = (filter, change) => {
+    if (!matches(filter)) return null;
+    if (change.$push?.statusHistory) (order.statusHistory ??= []).push(change.$push.statusHistory);
+    return Object.assign(order, change.$set);
+  };
   restore(t, Order, "findOne", async (filter) => matches(filter) ? { ...order } : null);
   restore(t, Order, "findById", async () => ({ ...order }));
   restore(t, Order, "findOneAndUpdate", async (filter, change) => update(filter, change));
@@ -198,6 +207,10 @@ const verify = () => verifyRazorpayPaymentForOrder("owner", "local", {
 });
 
 test("dismissal and failed attempts allow immediate retry on the same gateway order or cancellation", async (t) => {
+  const events = [];
+  const notify = (order) => events.push(order.status);
+  orderEvents.on("transition", notify);
+  t.after(() => orderEvents.off("transition", notify));
   const state = fixture(t);
   assert.equal((await retry()).payment.id, payment.order_id);
   state.attempts.items.push({ ...payment, status: "failed" });
@@ -206,6 +219,9 @@ test("dismissal and failed attempts allow immediate retry on the same gateway or
   assert.equal(state.order.status, "payment_pending");
   await cancel();
   assert.equal(state.order.paymentStatus, "unpaid");
+  assert.equal(state.order.statusHistory[0].actor, "customer");
+  assert.deepEqual(events, ["cancelled"]);
+  assert.equal(state.order.statusHistory[0].timestamp, state.order.cancelledAt);
   await assert.rejects(retry(), { statusCode: 409 });
   assert.equal(state.stock, 2);
 });
@@ -233,12 +249,19 @@ test("processing, authorization, incomplete and mismatched gateway responses fai
 });
 
 test("captured payment wins reconciliation and paid cancellation stays blocked", async (t) => {
+  const events = [];
+  const notify = (order) => events.push(order.status);
+  orderEvents.on("transition", notify);
+  t.after(() => orderEvents.off("transition", notify));
   const state = fixture(t);
   state.attempts.items = [payment];
   await assert.rejects(cancel(), { statusCode: 409 });
   await assert.rejects(cancel(), { statusCode: 409 });
   await Promise.all([verify(), handleRazorpayWebhook(captureEvent)]);
   assert.equal(state.order.paymentStatus, "paid");
+  assert.deepEqual(state.order.statusHistory.map((entry) => entry.status), ["placed"]);
+  assert.deepEqual(events, ["placed"]);
+  assert.equal(state.order.statusHistory[0].actor, "system");
   assert.equal(state.stock, 0);
   assert.equal(state.refunds, 0);
 });
@@ -248,6 +271,8 @@ test("expired retry closes an unpaid order even before the scheduler runs", asyn
   state.order.createdAt = new Date(0);
   await assert.rejects(retry(), { statusCode: 409 });
   assert.equal(state.order.status, "cancelled");
+  assert.equal(state.order.statusHistory[0].actor, "system");
+  assert.equal(state.order.statusHistory[0].reason, "Payment window expired");
   assert.equal(state.stock, 2);
 });
 

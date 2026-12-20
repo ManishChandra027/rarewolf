@@ -8,6 +8,7 @@ import SignupForm from "../components/auth/SignupForm";
 import { signupUser } from "../services/authService";
 import { getCurrentUser } from "../services/userService";
 import { login } from "../features/auth/authSlice";
+import { startOtpCooldown } from "../hooks/useOtpCooldown";
 
 const Signup = () => {
   const dispatch = useDispatch();
@@ -35,6 +36,7 @@ const Signup = () => {
         );
       }
 
+      startOtpCooldown("verify", userData.email);
       dispatch(login(userData));
       toast.success("Account created. Verify your email to secure your account.");
       navigate("/account/verify-email", { replace: true });

@@ -4,6 +4,9 @@ import { apiHandler } from "../lib/apiHandler.js";
 export const getAdminDashboard = () =>
   apiHandler(() => api.get("/admin/dashboard"));
 
+export const updateOrderEmails = (enabled) =>
+  apiHandler(() => api.patch("/admin/settings/order-emails", { enabled }));
+
 export const getAdminCustomers = (params = {}) =>
   apiHandler(() => api.get("/admin/customers", { params }));
 
@@ -49,8 +52,8 @@ export const getAdminOrders = (params = {}) =>
 export const getAdminOrder = (orderId) =>
   apiHandler(() => api.get(`/admin/orders/${orderId}`));
 
-export const updateAdminOrderStatus = (orderId, status) =>
-  apiHandler(() => api.patch(`/admin/orders/${orderId}/status`, { status }));
+export const updateAdminOrderStatus = (orderId, status, reason) =>
+  apiHandler(() => api.patch(`/admin/orders/${orderId}/status`, { status, reason }));
 
 export const deactivateAdminProduct = (productId) =>
   apiHandler(() => api.delete(`/admin/products/${productId}`));

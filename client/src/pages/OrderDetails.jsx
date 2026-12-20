@@ -1,11 +1,14 @@
-import { useEffect, useState } from "react";
+import ConfirmDialog from "../components/common/ConfirmDialog";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
-import { CheckCircle2, MapPin, PackageCheck } from "lucide-react";
+import { CheckCircle2, Download, MapPin, PackageCheck } from "lucide-react";
 import { toast } from "sonner";
-import { useSelector } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
+import { setCart } from "../features/cart/cartSlice";
 
 import Button from "../components/common/Button";
 import Loader from "../components/common/Loader";
+import OrderTimeline from "../components/common/OrderTimeline";
 import {
   selectIsAuthenticated,
   selectUser,
@@ -13,13 +16,101 @@ import {
 import {
   cancelOrder,
   createRazorpayPayment,
+  downloadReceipt,
   getOrder,
+  reorder,
   verifyRazorpayPayment,
 } from "../services/orderService";
 import { openRazorpayCheckout } from "../lib/razorpay";
 
+function BuyAgain({ orderId }) {
+  const dispatch = useDispatch();
+  const submitting = useRef(false);
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+
+  const handleReorder = async () => {
+    if (submitting.current || result?.added) return;
+    submitting.current = true;
+    setLoading(true);
+    setResult(null);
+    setError("");
+    try {
+      const { data } = await reorder(orderId);
+      if (data.added) dispatch(setCart(data.cart));
+      setResult(data);
+    } catch (requestError) {
+      setError(requestError.message || "Could not update your cart.");
+    } finally {
+      setLoading(false);
+      submitting.current = false;
+    }
+  };
+
+  return (
+    <section aria-label="Buy again" className="mt-6 rounded-xl bg-soft p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        {!result?.added && (
+          <Button size="sm" loading={loading} onClick={handleReorder}>
+            Buy Again
+          </Button>
+        )}
+        {(result?.added || error) && (
+          <Link
+            to="/cart"
+            className="inline-flex h-9 items-center rounded-lg bg-rarewolf-primary px-3 text-sm font-semibold text-white hover:bg-rarewolf-primary-hover"
+          >
+            View Cart
+          </Link>
+        )}
+        <p className="text-sm text-ink-secondary">
+          Prices and availability may have changed. Review your cart before
+          checkout.
+        </p>
+      </div>
+      {error && (
+        <p role="alert" className="mt-3 text-sm text-danger">
+          {error}
+        </p>
+      )}
+      {result && (
+        <div role="status" className="mt-3 text-sm">
+          <p
+            className={
+              result.added
+                ? "font-semibold text-success"
+                : "font-semibold text-danger"
+            }
+          >
+            {result.added
+              ? `Added ${result.added} ${result.added === 1 ? "product" : "products"} to your cart.`
+              : "No products added. Your cart is unchanged."}
+          </p>
+          {result.skipped.length > 0 && (
+            <>
+              <p className="mt-2 font-medium">Couldn’t add</p>
+              <ul className="list-disc space-y-1 pl-5 text-ink-secondary">
+                {result.skipped.map(({ name, quantity, reason }, index) => (
+                  <li key={index}>
+                    {name} × {quantity} — {reason}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 const OrderDetails = ({ confirmation = false }) => {
   const { orderId } = useParams();
+  return <OrderView key={orderId} orderId={orderId} confirmation={confirmation} />;
+};
+
+const OrderView = ({ orderId, confirmation }) => {
   const location = useLocation();
   const isAuthenticated = useSelector(selectIsAuthenticated);
   const user = useSelector(selectUser);
@@ -29,12 +120,14 @@ const OrderDetails = ({ confirmation = false }) => {
     error: "",
   }));
   const [cancelling, setCancelling] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [retryingPayment, setRetryingPayment] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
   const busy = cancelling || retryingPayment;
 
   useEffect(() => {
-    if (!isAuthenticated || busy) return undefined;
+    if (!isAuthenticated || busy || confirmCancel) return undefined;
     let isMounted = true;
     getOrder(orderId)
       .then((response) => {
@@ -58,7 +151,7 @@ const OrderDetails = ({ confirmation = false }) => {
     return () => {
       isMounted = false;
     };
-  }, [isAuthenticated, orderId, retryKey, busy]);
+  }, [isAuthenticated, orderId, retryKey, busy, confirmCancel]);
 
   const currentResult = orderResult.orderId === orderId ? orderResult : null;
   const order = currentResult?.order || null;
@@ -81,16 +174,24 @@ const OrderDetails = ({ confirmation = false }) => {
     return () => clearInterval(timer);
   }, [awaitingPayment, busy, order?.paymentStatus]);
 
+  const handleDownload = async () => {
+    if (busy || downloading || !order.receiptFilename) return;
+    setDownloading(true);
+    try {
+      await downloadReceipt(orderId, order.receiptFilename);
+    } catch (error) {
+      toast.error(
+        error.response?.status === 409
+          ? "This receipt is no longer available. Refresh your order."
+          : "Could not download the receipt. Please try again.",
+      );
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   const handleCancel = async () => {
     if (busy || !canCancel) return;
-    if (
-      !window.confirm(
-        awaitingPayment
-          ? "Cancel this order? We’ll check Razorpay first. Once cancelled, this order cannot be paid."
-          : "Cancel this order? Reserved stock will be returned to the catalogue.",
-      )
-    )
-      return;
     setCancelling(true);
     try {
       const response = await cancelOrder(orderId);
@@ -102,6 +203,7 @@ const OrderDetails = ({ confirmation = false }) => {
       toast.success("Your order has been cancelled.");
     } catch (requestError) {
       toast.error(requestError.message || "Unable to cancel this order.");
+      throw requestError;
     } finally {
       setCancelling(false);
     }
@@ -197,6 +299,21 @@ const OrderDetails = ({ confirmation = false }) => {
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
+      <ConfirmDialog
+        open={confirmCancel}
+        title="Cancel order?"
+        message={
+          awaitingPayment
+            ? "We’ll check Razorpay first. Once cancelled, this order cannot be paid."
+            : "Reserved stock will be returned to the catalogue."
+        }
+        variant="danger"
+        cancelText="Keep order"
+        confirmText="Cancel order"
+        loading={cancelling}
+        onConfirm={handleCancel}
+        onClose={() => setConfirmCancel(false)}
+      />
       {confirmation && order.status === "payment_pending" && (
         <section className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center sm:p-8">
           <p className="text-sm font-semibold uppercase tracking-wider text-amber-700">
@@ -236,7 +353,7 @@ const OrderDetails = ({ confirmation = false }) => {
           <div>
             <h1 className="text-xl font-bold text-ink">Order details</h1>
             <p className="mt-1 text-sm text-ink-muted">
-              Placed {new Date(order.createdAt).toLocaleString("en-IN")}
+              #{order._id.slice(-8).toUpperCase()} · Created {new Date(order.createdAt).toLocaleString("en-IN")}
             </p>
           </div>
           <span
@@ -246,7 +363,8 @@ const OrderDetails = ({ confirmation = false }) => {
           </span>
         </div>
 
-        <ul className="divide-y divide-line">
+        <OrderTimeline order={order} />
+        <ul className="divide-y divide-line border-t border-line">
           {order.items?.map((item, index) => (
             <li
               key={`${item.slug}-${index}`}
@@ -305,6 +423,10 @@ const OrderDetails = ({ confirmation = false }) => {
           </div>
         </div>
 
+        {["delivered", "cancelled"].includes(order.status) && (
+          <BuyAgain key={orderId} orderId={orderId} />
+        )}
+
         <div className="mt-6 flex flex-wrap gap-3 border-t border-line pt-5">
           <Link
             to="/orders"
@@ -312,6 +434,18 @@ const OrderDetails = ({ confirmation = false }) => {
           >
             All orders
           </Link>
+          {order.receiptFilename && (
+            <Button
+              variant="secondary"
+              loading={downloading}
+              disabled={busy}
+              onClick={handleDownload}
+              className="max-sm:w-full"
+            >
+              {!downloading && <Download size={16} />}
+              {downloading ? "Downloading…" : "Download Receipt"}
+            </Button>
+          )}
           {awaitingPayment && order.paymentDeadlinePassed && (
             <p role="status" className="w-full text-sm text-ink-secondary">
               The payment window has closed. We’re checking the final status
@@ -336,7 +470,7 @@ const OrderDetails = ({ confirmation = false }) => {
               size="sm"
               loading={cancelling}
               disabled={busy}
-              onClick={handleCancel}
+              onClick={() => setConfirmCancel(true)}
             >
               Cancel Order
             </Button>

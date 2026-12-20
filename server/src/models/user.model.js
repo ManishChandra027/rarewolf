@@ -37,6 +37,13 @@ const userSchema = new Schema(
             default: "user",
         },
 
+        orderEmailsEnabled: {
+            type: Boolean,
+            default: function () {
+                // Older accounts without a saved preference previously received order emails.
+                return !this.isNew;
+            },
+        },
         isVerified: {
             type: Boolean,
             default: false, // Email verification status

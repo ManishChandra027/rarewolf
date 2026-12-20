@@ -6,6 +6,7 @@ import validate from "../middleware/validate.middleware.js";
 import { upload } from "../middleware/multer.middlewares.js";
 import {
     adminCategoryIdSchema,
+    orderEmailSettingsSchema,
     adminCategoryListSchema,
     adminProductIdSchema,
     adminProductListSchema,
@@ -13,6 +14,7 @@ import {
     adminLowStockQuerySchema,
     adminOrderListSchema,
     adminOrderStatusSchema,
+    bulkOrderStatusSchema,
     adminOrderIdSchema,
     adminCustomerListSchema,
     adminCustomerIdSchema,
@@ -36,9 +38,11 @@ import {
     listLowStockProducts,
     listOrders,
     updateOrderStatus,
+    updateOrderStatuses,
 } from "../controllers/adminOperations.controller.js";
 import {
     getDashboard,
+    updateOrderEmails,
     listCustomerOrders,
     listCustomers,
 } from "../controllers/adminOverview.controller.js";
@@ -48,6 +52,7 @@ const router = Router();
 router.use(verifyJwt, requireAdmin);
 router.get("/me", getAdminProfile);
 router.get("/dashboard", getDashboard);
+router.patch("/settings/order-emails", validate(orderEmailSettingsSchema), updateOrderEmails);
 
 router.get(
     "/products",
@@ -136,6 +141,7 @@ router.get(
     getOrder
 );
 
+router.patch("/orders/status", validate(bulkOrderStatusSchema), updateOrderStatuses);
 router.patch(
     "/orders/:orderId/status",
     validate(adminOrderIdSchema, "params"),

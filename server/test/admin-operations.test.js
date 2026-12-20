@@ -58,6 +58,7 @@ test("concurrent checkout reservation and admin adjustment use conditional incre
 });
 
 test("admin order transitions reject repeated updates and cancellation restores stock once", async (t) => {
+    restore(t, Order.db, "transaction", async (work) => work({}));
     const order = {
         _id: "order-a",
         status: "placed",
@@ -67,6 +68,7 @@ test("admin order transitions reject repeated updates and cancellation restores 
     restore(t, Order, "findOneAndUpdate", async (filter, update) => {
         if (order._id !== filter._id || order.status !== filter.status) return null;
         Object.assign(order, update.$set);
+        order.statusHistory = [update.$push.statusHistory];
         return { ...order, items: order.items };
     });
     restore(t, Order, "exists", async () => true);
@@ -78,18 +80,22 @@ test("admin order transitions reject repeated updates and cancellation restores 
     });
 
     const cancellations = await Promise.allSettled([
-        updateAdminOrderStatus(order._id, "cancelled"),
-        updateAdminOrderStatus(order._id, "cancelled"),
+        updateAdminOrderStatus(order._id, "cancelled", "admin", "Unavailable"),
+        updateAdminOrderStatus(order._id, "cancelled", "admin", "Unavailable"),
     ]);
     assert.equal(cancellations.filter((result) => result.status === "fulfilled").length, 1);
     assert.equal(cancellations.filter((result) => result.status === "rejected" && result.reason.statusCode === 409).length, 1);
     assert.equal(stock, 5, "only the winning cancellation returns its reserved units");
+    assert.deepEqual(order.statusHistory, [{
+        status: "cancelled", timestamp: order.cancelledAt, actor: "admin", actorId: "admin", reason: "Unavailable",
+    }]);
 
     order.status = "processing";
     await assert.rejects(updateAdminOrderStatus(order._id, "delivered"), (error) => error.statusCode === 409);
 });
 
 test("pending Razorpay orders cannot be cancelled while payment can still complete", async (t) => {
+    restore(t, Order.db, "transaction", async (work) => work({}));
     const order = {
         _id: "order-pending",
         status: "payment_pending",

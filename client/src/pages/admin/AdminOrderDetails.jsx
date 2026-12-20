@@ -1,26 +1,84 @@
-import { useCallback, useEffect, useState } from "react";
+import ConfirmDialog from "../../components/common/ConfirmDialog";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, PackageCheck } from "lucide-react";
 import { toast } from "sonner";
+import OrderTimeline from "../../components/common/OrderTimeline";
 import Button from "../../components/common/Button";
 import Loader from "../../components/common/Loader";
 import { getAdminOrder, updateAdminOrderStatus } from "../../services/adminService";
 
 const currency = (amount) => `₹${Number(amount || 0).toLocaleString("en-IN")}`;
 
+function StatusControl({ order, onChange, saving }) {
+  const [cancelMode, setCancelMode] = useState(false);
+  const [reason, setReason] = useState("");
+  const next = { placed: "processing", processing: "shipped", shipped: "delivered" }[order.status];
+  const canAdvance = next && (order.paymentMethod === "cod" || order.paymentStatus === "paid");
+  const canCancel = order.status === "placed" &&
+    (order.paymentMethod === "cod" || order.paymentStatus !== "paid");
+  const target = canAdvance && !cancelMode ? next : "cancelled";
+
+  if (!canAdvance && !canCancel) {
+    return (
+      <p className="border-t border-line py-4 text-sm text-ink-secondary">
+        {["delivered", "cancelled"].includes(order.status)
+          ? "This order is closed. No further status changes are available."
+          : "Online payment must be confirmed before fulfillment."}
+      </p>
+    );
+  }
+
+  return (
+    <form
+      className="flex flex-wrap items-end gap-3 border-t border-line py-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!saving) onChange(target, target === "cancelled" ? reason.trim() || undefined : undefined);
+      }}
+    >
+      <div className="min-w-0 flex-auto self-center">
+        <p className="text-sm text-ink-secondary">Next action</p>
+        <p className="mt-1 font-semibold text-ink">
+          {target === "cancelled" ? "Cancel order" : `Mark as ${next}`}
+        </p>
+      </div>
+      {target === "cancelled" && (
+        <label className="w-full min-w-0 text-sm font-medium lg:w-auto lg:flex-1">
+          Reason visible to customer (optional)
+          <input
+            className="mt-1 block h-11 w-full rounded-lg border border-line px-3"
+            value={reason}
+            maxLength={200}
+            disabled={saving}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </label>
+      )}
+      {canAdvance && canCancel && (
+        <Button type="button" variant="secondary" disabled={saving} onClick={() => setCancelMode(!cancelMode)}>
+          {cancelMode ? "Back" : "Cancel order"}
+        </Button>
+      )}
+      <Button type="submit" loading={saving} variant={target === "cancelled" ? "danger" : "primary"}>
+        Update Status
+      </Button>
+    </form>
+  );
+}
+
 const AdminOrderDetails = () => {
   const { orderId } = useParams();
+  return <AdminOrderView key={orderId} orderId={orderId} />;
+};
+
+const AdminOrderView = ({ orderId }) => {
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [pendingStatus, setPendingStatus] = useState("");
+  const [proposal, setProposal] = useState(null);
   const [error, setError] = useState("");
   const [retryKey, setRetryKey] = useState(0);
-
-  const loadOrder = useCallback(async () => {
-    const response = await getAdminOrder(orderId);
-    setOrder(response.data.order);
-    setError("");
-  }, [orderId]);
 
   useEffect(() => {
     let active = true;
@@ -44,15 +102,19 @@ const AdminOrderDetails = () => {
     return () => { active = false; };
   }, [orderId, retryKey]);
 
-  const changeStatus = async (status) => {
-    if (status === "cancelled" && !window.confirm("Cancel this order? Reserved stock will be returned.")) return;
+  const changeStatus = async (status, reason) => {
+    if (pendingStatus) return;
     setPendingStatus(status);
     try {
-      await updateAdminOrderStatus(orderId, status);
-      await loadOrder();
+      const { data } = await updateAdminOrderStatus(orderId, status, reason);
+      // The PATCH response contains the user ID. Keep the populated customer from GET.
+      setOrder({ ...data.order, user: order.user });
+      setProposal(null);
       toast.success(status === "cancelled" ? "Order cancelled and stock restored." : `Order marked ${status}.`);
     } catch (requestError) {
       toast.error(requestError.message || "Order status could not be updated.");
+      setProposal((current) => ({ ...current, failed: true }));
+      throw requestError;
     } finally {
       setPendingStatus("");
     }
@@ -61,26 +123,39 @@ const AdminOrderDetails = () => {
   if (loading) return <div className="flex min-h-64 items-center justify-center"><Loader label="Loading order" /></div>;
   if (error || !order) return <section className="space-y-4"><Link to="/admin/orders" className="inline-flex items-center gap-2 text-sm font-semibold text-rarewolf-primary"><ArrowLeft size={16} />Back to orders</Link><div role="alert" className="rounded-xl border border-danger/30 bg-white p-5 text-sm text-danger">{error || "Order not found."} <Button size="sm" variant="secondary" className="ml-3" onClick={() => { setLoading(true); setRetryKey((key) => key + 1); }}>Retry</Button></div></section>;
 
-  const actions = order.status === "payment_pending"
-    ? []
-    : order.status === "placed"
-    ? [
-      { status: "processing", label: "Process order", variant: "primary" },
-      ...(order.paymentMethod !== "razorpay" || order.paymentStatus !== "paid"
-        ? [{ status: "cancelled", label: "Cancel order", variant: "danger" }]
-        : []),
-    ]
-    : order.status === "processing"
-      ? [{ status: "shipped", label: "Mark shipped", variant: "primary" }]
-      : order.status === "shipped"
-        ? [{ status: "delivered", label: "Mark delivered", variant: "primary" }]
-        : [];
   const address = order.deliveryAddress || {};
+  const cancelling = proposal?.status === "cancelled";
 
   return (
     <section className="space-y-5">
+      <ConfirmDialog
+        open={Boolean(proposal)}
+        title={cancelling ? "Cancel order?" : "Update order status?"}
+        message={cancelling
+          ? "Cancel this order and return reserved stock? This cannot be undone."
+          : proposal?.status === "delivered" && order.paymentMethod === "cod"
+            ? "Confirm that cash has been collected. This will mark the order as delivered and paid."
+            : `Mark this order as ${proposal?.status}? You cannot move it back to ${order.status}.`}
+        variant={cancelling ? "danger" : "default"}
+        confirmText={cancelling ? "Cancel order" : "Update status"}
+        cancelText={cancelling ? "Keep order" : "Cancel"}
+        loading={Boolean(pendingStatus)}
+        onConfirm={() => changeStatus(proposal.status, proposal.reason)}
+        onClose={() => {
+          if (proposal?.failed) setRetryKey((key) => key + 1);
+          setProposal(null);
+        }}
+      />
       <Link to="/admin/orders" className="inline-flex items-center gap-2 text-sm font-semibold text-rarewolf-primary hover:underline"><ArrowLeft size={16} />Back to orders</Link>
-      <header className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-semibold uppercase tracking-[0.16em] text-rarewolf-primary">Order operations</p><h1 className="mt-1 text-2xl font-bold text-ink sm:text-3xl">Order #{order._id.slice(-8).toUpperCase()}</h1><p className="mt-1 text-sm text-ink-secondary">Placed {new Date(order.createdAt).toLocaleString("en-IN")}</p></div><div className="flex flex-wrap gap-2">{actions.map((action) => <Button key={action.status} variant={action.variant} loading={pendingStatus === action.status} disabled={Boolean(pendingStatus)} onClick={() => changeStatus(action.status)}>{action.label}</Button>)}</div></header>
+      <header>
+        <p className="text-sm font-semibold uppercase tracking-[0.16em] text-rarewolf-primary">Order operations</p>
+        <h1 className="mt-1 text-2xl font-bold text-ink sm:text-3xl">Order #{order._id.slice(-8).toUpperCase()}</h1>
+        <p className="mt-1 text-sm text-ink-secondary">Created {new Date(order.createdAt).toLocaleString("en-IN")}</p>
+      </header>
+      <div className="rounded-xl border border-line bg-white px-5 shadow-card">
+        <OrderTimeline order={order} />
+        <StatusControl key={order._id + order.status} order={order} onChange={(status, reason) => setProposal({ status, reason })} saving={Boolean(pendingStatus)} />
+      </div>
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-5">

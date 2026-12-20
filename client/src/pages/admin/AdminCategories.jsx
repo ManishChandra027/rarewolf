@@ -1,3 +1,4 @@
+import ConfirmDialog from "../../components/common/ConfirmDialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Pencil, Plus, ToggleLeft, ToggleRight, X } from "lucide-react";
 import Button from "../../components/common/Button";
@@ -35,6 +36,7 @@ const AdminCategories = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [pendingId, setPendingId] = useState("");
+  const [deactivating, setDeactivating] = useState(null);
   const [error, setError] = useState("");
   const [retryKey, setRetryKey] = useState(0);
   const [imagePreview, setImagePreview] = useState("");
@@ -133,13 +135,6 @@ const AdminCategories = () => {
   };
 
   const toggleCategory = async (category) => {
-    if (
-      category.isActive &&
-      !window.confirm(
-        `Deactivate “${category.name}”? Its products will no longer appear in the store.`,
-      )
-    )
-      return;
     setPendingId(category._id);
     setError("");
     try {
@@ -148,6 +143,7 @@ const AdminCategories = () => {
       await loadCategories();
     } catch (requestError) {
       setError(requestError.message || "Category status could not be changed.");
+      if (category.isActive) throw requestError;
     } finally {
       setPendingId("");
     }
@@ -155,6 +151,16 @@ const AdminCategories = () => {
 
   return (
     <section className="space-y-5">
+      <ConfirmDialog
+        open={Boolean(deactivating)}
+        title="Deactivate category?"
+        message={`“${deactivating?.name}” and its products will no longer appear in the store.`}
+        variant="danger"
+        confirmText="Deactivate"
+        loading={pendingId === deactivating?._id}
+        onConfirm={() => toggleCategory(deactivating)}
+        onClose={() => setDeactivating(null)}
+      />
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-sm font-semibold uppercase tracking-[0.16em] text-rarewolf-primary">
@@ -466,7 +472,11 @@ const AdminCategories = () => {
                                 ? "Deactivate category"
                                 : "Activate category"
                             }
-                            onClick={() => toggleCategory(category)}
+                            onClick={() =>
+                              category.isActive
+                                ? setDeactivating(category)
+                                : toggleCategory(category)
+                            }
                           >
                             {category.isActive ? (
                               <ToggleRight size={19} />

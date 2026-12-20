@@ -98,7 +98,7 @@ const loginUser = async ({ query, password }) => {
     );
 
     const loggedInUser = await User.findById(user._id).select(
-        "fullName email phone role isVerified isPhoneVerified"
+        "fullName email phone role isVerified isPhoneVerified orderEmailsEnabled"
     );
 
     if (!loggedInUser) {

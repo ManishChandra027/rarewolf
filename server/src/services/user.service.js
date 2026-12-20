@@ -6,7 +6,7 @@ import { logServiceError } from "../utils/logger.js";
 
 const getCurrentUser = async ({ userId }) => {
     const user = await User.findById(userId).select(
-        "fullName email phone role isVerified isPhoneVerified"
+        "fullName email phone role isVerified isPhoneVerified orderEmailsEnabled"
     );
 
     if (!user) {
@@ -19,9 +19,9 @@ const getCurrentUser = async ({ userId }) => {
 };
 
 const updateAccountDetails = async ({ userId, body }) => {
-    const { email, fullName, phone } = body;
+    const { email, fullName, phone, orderEmailsEnabled } = body;
 
-    if (email === undefined && fullName === undefined && phone === undefined) {
+    if (email === undefined && fullName === undefined && phone === undefined && orderEmailsEnabled === undefined) {
         throw new ApiError(400, "At least one field is required for update.");
     }
 
@@ -32,6 +32,7 @@ const updateAccountDetails = async ({ userId, body }) => {
     }
 
     let emailChanged = false;
+    if (orderEmailsEnabled !== undefined) user.orderEmailsEnabled = orderEmailsEnabled;
 
     // FULL NAME
     if (fullName !== undefined) {
@@ -123,7 +124,7 @@ const updateAccountDetails = async ({ userId, body }) => {
 
     // Return only safe account fields.
     const updatedUser = await User.findById(user._id).select(
-        "fullName email phone role isVerified isPhoneVerified"
+        "fullName email phone role isVerified isPhoneVerified orderEmailsEnabled"
     );
 
     return updatedUser;

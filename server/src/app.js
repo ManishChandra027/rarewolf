@@ -18,10 +18,11 @@ import { razorpayWebhook } from "./controllers/order.controller.js";
 
 const app = express();
 
-// const trustedProxyHops = Number.parseInt(process.env.TRUST_PROXY_HOPS, 10);
-// if (Number.isInteger(trustedProxyHops) && trustedProxyHops > 0) {
-//     app.set("trust proxy", trustedProxyHops);
-// }
+// Only trust forwarded client addresses behind an explicitly configured proxy.
+const trustedProxyHops = Number(process.env.TRUST_PROXY_HOPS);
+if (Number.isInteger(trustedProxyHops) && trustedProxyHops > 0) {
+    app.set("trust proxy", trustedProxyHops);
+}
 
 const allowedOrigins = parseOrigins(process.env.CORS_ORIGIN || "");
 

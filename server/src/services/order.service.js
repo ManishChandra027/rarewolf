@@ -1,5 +1,7 @@
 import { Address } from "../models/address.model.js";
 import { standalone } from "../db/index.js";
+import { addOrderItemsToCart } from "./cart.service.js";
+import { orderEvents } from "./orderEmail.service.js";
 import Cart from "../models/cart.model.js";
 import Category from "../models/category.model.js";
 import Order from "../models/order.model.js";
@@ -58,7 +60,7 @@ const finishStock = async (order) => {
         order = draft;
     }
     const legacy = order.stockState === "legacy_release";
-    const paid = order.paymentStatus === "paid";
+    const paid = order.paymentStatus === "paid" && order.status !== "cancelled";
     for (const item of order.items) {
         const result = await Product.updateOne(
             { _id: item.product, ...(legacy ? { legacyReleases: { $ne: id } } : { stockHolds: id }) },
@@ -191,6 +193,7 @@ const createOrderFromCartWithPayment = async (userId, addressId, paymentMethod) 
             country: address.country,
         };
 
+        const status = paymentMethod === "razorpay" ? "payment_pending" : "placed";
         const data = {
             user: userId,
             items: orderItems,
@@ -200,7 +203,8 @@ const createOrderFromCartWithPayment = async (userId, addressId, paymentMethod) 
             totalAmount: subtotal,
             paymentMethod,
             paymentStatus: "pending",
-            status: paymentMethod === "razorpay" ? "payment_pending" : "placed",
+            status,
+            statusHistory: [{ status, timestamp: new Date(), actor: "customer", actorId: userId }],
         };
 
         const cartFilter = {
@@ -250,6 +254,7 @@ const createOrderFromCartWithPayment = async (userId, addressId, paymentMethod) 
 
 const createOrderFromCart = async (userId, addressId) => {
     const { order } = await createOrderFromCartWithPayment(userId, addressId, "cod");
+    orderEvents.emit("transition", order);
     return order;
 };
 
@@ -267,23 +272,27 @@ const pendingFilter = (order) => ({
     status: "payment_pending",
 });
 
-const closeUnpaidOrder = async (order, now, refunded) => {
-    const useHolds = standalone || order.stockState === "held";
+const cancelAndRestore = async (filter, event, changes = {}, held = false) => {
+    const notify = event.actor === "customer" || event.actor === "admin";
+    const useHolds = standalone || held;
     const close = async (session) => {
         const closed = await Order.findOneAndUpdate(
-            pendingFilter(order),
-            { $set: {
-                status: "cancelled",
-                cancelledAt: new Date(now),
-                ...(useHolds && { stockState: order.stockState === "held" ? "releasing" : "legacy_release" }),
-                paymentStatus: refunded ? "refunded" : "unpaid",
-                razorpayPaymentId: refunded?.id ?? null,
-                nextPaymentCheck: refunded ? null : new Date(now + PAYMENT_PENDING_TTL_MS),
-            } },
+            filter,
+            {
+                $set: {
+                    ...changes,
+                    status: "cancelled",
+                    cancelledAt: event.timestamp,
+                    ...(useHolds && { stockState: held ? "releasing" : "legacy_release" }),
+                },
+                $push: { statusHistory: { ...event, status: "cancelled" } },
+            },
             { returnDocument: "after", session, runValidators: true },
         );
-        if (!closed) throw new ApiError(409, "Order changed while payment was being checked.");
+        if (!closed) return null;
         if (useHolds) {
+            // Standalone cancellation is already committed; stock recovery can resume separately.
+            if (notify) orderEvents.emit("transition", closed);
             await finishStock(closed);
             return closed;
         }
@@ -295,7 +304,10 @@ const closeUnpaidOrder = async (order, now, refunded) => {
         }
         return closed;
     };
-    return useHolds ? close() : Order.db.transaction(close);
+    if (useHolds) return close();
+    const closed = await Order.db.transaction(close);
+    if (closed && notify) orderEvents.emit("transition", closed);
+    return closed;
 };
 
 const matchesPayment = (order, payment) =>
@@ -333,7 +345,15 @@ const reconcilePending = async (order, action, now) => {
     const checkedAt = now ?? Date.now();
     const expired = new Date(order.createdAt).getTime() + PAYMENT_PENDING_TTL_MS <= checkedAt;
     if (action !== "retry" || expired || refunded) {
-        const closed = await closeUnpaidOrder(order, checkedAt, refunded);
+        const event = action === "cancel"
+            ? { actor: "customer", actorId: order.user, reason: "Cancelled by customer" }
+            : { actor: "system", reason: refunded ? "Payment refunded" : "Payment window expired" };
+        const closed = await cancelAndRestore(pendingFilter(order), { ...event, timestamp: new Date() }, {
+            paymentStatus: refunded ? "refunded" : "unpaid",
+            razorpayPaymentId: refunded?.id ?? null,
+            nextPaymentCheck: refunded ? null : new Date(checkedAt + PAYMENT_PENDING_TTL_MS),
+        }, order.stockState === "held");
+        if (!closed) throw new ApiError(409, "Order changed while payment was being checked.");
         if (action === "retry") throw new ApiError(409, "Payment has closed. Please place a new order.");
         return closed;
     }
@@ -431,10 +451,14 @@ const handleCapturedRazorpayPayment = async (payment, knownOrder) => {
     if (order.status === "payment_pending") {
         const paid = await Order.findOneAndUpdate(
             pendingFilter(order),
-            { $set: { status: "placed", paymentStatus: "paid", razorpayPaymentId: payment.id, nextPaymentCheck: null } },
+            {
+                $set: { status: "placed", paymentStatus: "paid", razorpayPaymentId: payment.id, nextPaymentCheck: null },
+                $push: { statusHistory: { status: "placed", timestamp: new Date(), actor: "system" } },
+            },
             { returnDocument: "after", runValidators: true },
         );
         if (paid) {
+            orderEvents.emit("transition", paid);
             if (paid.stockState === "held") {
                 await finishStock(paid).catch((error) => logServiceError("stock.cleanup_failed", error));
             }
@@ -582,18 +606,28 @@ const getUserOrder = async (userId, orderId) => {
     return order;
 };
 
-const cancelPlacedOrder = async ({ orderId, userId }) => {
-    const ownerFilter = userId ? { user: userId } : {};
-    const order = await Order.findOneAndUpdate(
-        {
-            _id: orderId,
-            ...ownerFilter,
-            status: "placed",
-            $or: [{ paymentMethod: "cod" }, { paymentStatus: { $ne: "paid" } }],
-        },
-        { $set: { status: "cancelled", cancelledAt: new Date() } },
-        { new: true }
-    );
+const reorder = async (userId, orderId) => {
+    if (!userId) throw new ApiError(401, "Authentication required.");
+    const order = await getUserOrder(userId, orderId);
+    // Expired Razorpay orders are stored as cancelled.
+    if (!["delivered", "cancelled"].includes(order.status)) {
+        throw new ApiError(409, "Only delivered or cancelled orders can be added again.");
+    }
+    return addOrderItemsToCart(userId, order);
+};
+
+const cancelPlacedOrder = async ({ orderId, userId, adminId, reason }) => {
+    const order = await cancelAndRestore({
+        _id: orderId,
+        ...(userId && { user: userId }),
+        status: "placed",
+        $or: [{ paymentMethod: "cod" }, { paymentStatus: { $ne: "paid" } }],
+    }, {
+        actor: userId ? "customer" : "admin",
+        actorId: userId ?? adminId,
+        timestamp: new Date(),
+        reason: userId ? "Cancelled by customer" : reason,
+    });
     if (!order) {
         const existingFilter = { _id: orderId };
         if (userId) existingFilter.user = userId;
@@ -606,24 +640,6 @@ const cancelPlacedOrder = async ({ orderId, userId }) => {
             );
         }
         throw new ApiError(409, "This order can no longer be cancelled. Paid Razorpay orders require a refund.");
-    }
-
-    try {
-        await restoreReservations(
-            order.items
-                .filter((item) => item.product)
-                .map((item) => ({
-                    productId: item.product,
-                    quantity: item.quantity,
-                }))
-        );
-    } catch (error) {
-        const rollbackFilter = { _id: order._id, status: "cancelled" };
-        if (userId) rollbackFilter.user = userId;
-        await Order.updateOne(rollbackFilter, {
-            $set: { status: "placed", cancelledAt: null },
-        });
-        throw error;
     }
 
     return order;
@@ -642,9 +658,10 @@ const cancelUserOrder = async (userId, orderId) => {
     return cancelPlacedOrder({ userId, orderId });
 };
 
-const cancelAdminOrder = async (orderId) => cancelPlacedOrder({ orderId });
+const cancelAdminOrder = async (orderId, adminId, reason) => cancelPlacedOrder({ orderId, adminId, reason });
 
 export {
+    reorder,
     cancelAdminOrder,
     cancelUserOrder,
     createRazorpayOrderFromCart,

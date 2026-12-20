@@ -1,3 +1,4 @@
+import ConfirmDialog from "../../components/common/ConfirmDialog";
 import { useCallback, useEffect, useState } from "react";
 import { MapPin, Pencil, Plus, Star, Trash2, X } from "lucide-react";
 import { useDispatch } from "react-redux";
@@ -33,6 +34,7 @@ const Addresses = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [pendingId, setPendingId] = useState(null);
+  const [deleting, setDeleting] = useState(null);
   const [loadError, setLoadError] = useState("");
 
   const loadAddresses = useCallback(async () => {
@@ -161,11 +163,6 @@ const Addresses = () => {
   };
 
   const handleDelete = async (address) => {
-    const confirmed = window.confirm(
-      `Delete the address for ${address.city}, ${address.pinCode}?`,
-    );
-    if (!confirmed) return;
-
     setPendingId(address._id);
     try {
       await deleteAddress(address._id);
@@ -173,6 +170,7 @@ const Addresses = () => {
       await loadAddresses();
     } catch (error) {
       toast.error(error.message || "Unable to delete this address.");
+      throw error;
     } finally {
       setPendingId(null);
     }
@@ -180,6 +178,16 @@ const Addresses = () => {
 
   return (
     <div className="space-y-5">
+      <ConfirmDialog
+        open={Boolean(deleting)}
+        title="Delete address?"
+        message={`Remove the saved address in ${deleting?.city}, ${deleting?.pinCode}?`}
+        variant="danger"
+        confirmText="Delete address"
+        loading={pendingId === deleting?._id}
+        onConfirm={() => handleDelete(deleting)}
+        onClose={() => setDeleting(null)}
+      />
       <header>
         <p className="text-sm font-semibold uppercase tracking-wider text-rarewolf-primary">
           Your account
@@ -386,7 +394,7 @@ const Addresses = () => {
                       variant="danger"
                       size="icon"
                       disabled={address.isDefault || pendingId === address._id}
-                      onClick={() => handleDelete(address)}
+                      onClick={() => setDeleting(address)}
                       aria-label={
                         address.isDefault
                           ? "Set another address as default before deleting this address"

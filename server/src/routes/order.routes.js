@@ -4,8 +4,10 @@ import {
     cancelMyOrder,
     createOrder,
     createRazorpayPayment,
+    downloadReceipt,
     getMyOrder,
     getMyOrders,
+    reorder,
     verifyRazorpayPayment,
 } from "../controllers/order.controller.js";
 import { verifyJwt } from "../middleware/auth.middleware.js";
@@ -33,6 +35,8 @@ router.post(
     verifyRazorpayPayment
 );
 router.get("/:orderId", validate(orderParamsSchema, "params"), getMyOrder);
+router.get("/:orderId/receipt", validate(orderParamsSchema, "params"), downloadReceipt);
+router.post("/:orderId/reorder", validate(orderParamsSchema, "params"), reorder);
 router.post("/:orderId/cancel", validate(orderParamsSchema, "params"), cancelMyOrder);
 
 export default router;

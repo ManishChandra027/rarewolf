@@ -7,6 +7,8 @@ import { updateUser } from "../../features/auth/authSlice";
 import { updateAccountDetails } from "../../services/userService";
 import Button from "../common/Button";
 import FormField from "../common/FormField";
+import OrderEmailSwitch from "../common/OrderEmailSwitch";
+import { startOtpCooldown } from "../../hooks/useOtpCooldown";
 
 const Section = ({ title, description, children }) => (
   <section className="rounded-2xl border border-line bg-white p-5 shadow-card sm:p-6">
@@ -66,6 +68,7 @@ const AccountSettings = ({ user = {} }) => {
     try {
       const response = await updateAccountDetails({ [editing]: normalized });
       const updated = response?.data?.data ?? response?.data;
+      if (editing === "email") startOtpCooldown("verify", updated.email);
       dispatch(updateUser(updated));
       const successMessages = {
         fullName: "Name updated successfully.",
@@ -180,6 +183,13 @@ const AccountSettings = ({ user = {} }) => {
           {detail("phone", "Phone number")}
         </div>
       </Section>
+      <OrderEmailSwitch
+        enabled={user.orderEmailsEnabled !== false}
+        onSave={async (orderEmailsEnabled) => {
+          const { data } = await updateAccountDetails({ orderEmailsEnabled });
+          dispatch(updateUser({ orderEmailsEnabled: data.orderEmailsEnabled }));
+        }}
+      />
       <Section
         title="Security & Verification"
         description="Manage your password and email verification."
