@@ -17,6 +17,6 @@ In development, Vite forwards `/api` to Express. In production, a reverse proxy 
 
 - Cash on Delivery places an order from the customer’s cart. Razorpay checkout uses a server-created gateway order and server-side payment verification.
 - The API checks pending online orders for expiry. Signed Razorpay webhooks reconcile captures and refund events.
-- Cloudinary stores catalogue images. SMTP delivers account verification and password reset messages.
+- Cloudinary stores catalogue images. SMTP handles account security and opt-in order updates. PDFKit renders receipts from stored snapshots without a document service.
 
 Use the [root README](README.md) for setup and the [API reference](API.md) for endpoints. Keep credentials in local environment files or deployment secrets. Use [the server environment template](server/.env.example) for variable names.

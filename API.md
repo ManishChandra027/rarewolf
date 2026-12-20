@@ -1,4 +1,6 @@
-# RareWolf API v1
+# RareWolf v2.0.0 HTTP API
+
+The application release retains the `/api/v1` route prefix.
 
 Local base URL is `http://localhost:8000/api/v1`. The tables use paths relative to this base. Send JSON with `Content-Type: application/json` unless an endpoint accepts files. Parameters such as `:productId` are MongoDB object IDs unless noted.
 
@@ -52,8 +54,10 @@ All routes in this section require a signed-in customer.
 | DELETE | `/wishlist/items/:productId` | Remove a saved product. |
 | GET | `/orders` | List the current customer’s orders. |
 | POST | `/orders` | Check out the cart with `addressId` and optional `paymentMethod` (`cod` by default or `razorpay`). |
-| GET | `/orders/:orderId` | Read one of the customer’s orders. |
+| GET | `/orders/:orderId` | Read the customer's order. `receiptFilename` is null when no receipt is available. |
+| GET | `/orders/:orderId/receipt` | Download a private A4 PDF from the order snapshot. Confirmed COD and paid or refund-related Razorpay orders qualify, including cancellations. Returns 404 for another owner's order and 409 for ineligible orders. |
 | POST | `/orders/:orderId/cancel` | Cancel an eligible order. |
+| POST | `/orders/:orderId/reorder` | Merge a delivered or cancelled order (including expired orders) into the owner's cart. Returns `added` (distinct products), `skipped` (name, quantity, reason), and the updated `cart` when changed. No checkout or reservation. |
 | POST | `/orders/:orderId/razorpay` | Retrieve checkout details or reconcile payment for an existing pending order. |
 | POST | `/orders/:orderId/razorpay/verify` | Verify checkout using `razorpay_order_id`, `razorpay_payment_id`, and `razorpay_signature`. |
 
@@ -61,7 +65,7 @@ All routes in this section require a signed-in customer.
 
 Online checkout detects the MongoDB deployment at startup. Replica sets and sharded clusters use transactions. Standalone MongoDB uses per-product stock holds and the maintenance job resumes interrupted releases. Use a replica set in production for atomic multi-document updates.
 
-Closing Checkout leaves the order in `payment_pending`. Retry and cancellation check the original gateway order first. Unresolved attempts return 409 and gateway errors return 502 without releasing stock. A verified capture places the order and requires the existing paid-order refund process. After 30 minutes unpaid orders close as `cancelled` / `unpaid` following reconciliation. Cancellation and expiry both restore reserved stock. Configure all three webhook events below for late captures and refund updates. Investigate `refund_failed` orders in the Razorpay dashboard.
+Closing Checkout leaves the order in `payment_pending`. Retry and cancellation check the original gateway order first. Unresolved attempts return 409 and gateway errors return 502 without releasing stock. A verified capture places the order. Paid orders cannot be cancelled through these endpoints. Refund reconciliation covers late captures on closed orders. After 30 minutes unpaid orders close as `cancelled` / `unpaid` following reconciliation. Cancellation and expiry both restore reserved stock. Configure all three webhook events below for late captures and refund updates. Investigate `refund_failed` orders in the Razorpay dashboard.
 
 For online checkout, pass the server-returned `data.keyId` and gateway order details in `data.payment` to Razorpay Checkout. The server supplies the amount in paise. After Checkout returns a successful callback, submit the three Razorpay fields to the verification endpoint. Use the server’s order status for confirmation.
 
@@ -91,6 +95,14 @@ For online checkout, pass the server-returned `data.keyId` and gateway order det
 | GET | `/admin/customers/:customerId/orders` | List one customer’s orders with pagination. |
 | GET | `/admin/orders` | List orders with status and pagination. |
 | GET | `/admin/orders/:orderId` | Read an order. |
-| PATCH | `/admin/orders/:orderId/status` | Request an allowed transition to `processing`, `shipped`, `delivered`, or `cancelled`. |
+| PATCH | `/admin/settings/order-emails` | Admin only. Save `{ "enabled": false }` or true. Read `orderEmails.enabled` and `orderEmails.serverEnabled` from the admin dashboard. |
+| PATCH | `/admin/orders/:orderId/status` | Send `status` for the next fulfillment stage or permitted cancellation. Only cancellations accept an optional customer-visible `reason` (200 characters maximum). |
+| PATCH | `/admin/orders/status` | Same admin-only rules with `orderIds` (1–50 unique IDs). Each order is processed independently. Check `data.results` for each ID's `updated` flag and status or rejection message. |
+
+Order emails are limited to confirmation (successful COD checkout or verified Razorpay capture), delivery, and customer or admin cancellation. Individual and bulk changes use the same transition logic. Processing, shipping, pending or failed payment, automatic expiry and refund updates are silent. Cancellation includes the payment or refund status at cancellation time. Each event is claimed once before SMTP submission. Failed attempts are logged without automatic retries.
+
+Fulfillment advances from placed to processing, shipped and delivered. Online payment must be paid before fulfillment. Marking a COD order delivered also records it as paid. Direct admin cancellation is limited to eligible placed orders. Each successful transition appends a server-timestamped entry to `statusHistory`. Older orders may have incomplete history. Customer tracking uses the existing order details endpoint.
+
+Order mail requires all three switches to be on. Set `ORDER_EMAILS_ENABLED=false` in the server environment and restart to disable it globally. Admin dashboard changes and personal preferences apply to subsequent notifications without restarting. The environment and admin switches default to on. New customers start with order emails off and can opt in using `PATCH /users/me` with `{ "orderEmailsEnabled": true }`. Existing preferences are preserved. Disabling order email never disables account security emails.
 
 See the [request schemas](server/src/validations) for field constraints and the [root README](README.md) for local environment setup.
